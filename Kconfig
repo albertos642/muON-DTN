@@ -16,27 +16,39 @@ menu "muON Application Settings"
           Version identifier for muON application stack.
 
     choice
-        prompt "Paper Experiment Node Role"
+        prompt "muON Node Role & Deployment Profile"
+        default MUON_NODE_ROLE_ESP32S3_GATEWAY if BOARD_WAVESHARE_ESP32S3_LR1121
         default MUON_NODE_ROLE_A
         help
-          Select role for reproducing the paper experiment between two Adafruit Feather M0 boards.
+          Select role for node deployment.
 
         config MUON_NODE_ROLE_A
-            bool "Node A (Sensor Source: EID ipn:1.1)"
+            bool "Node A: Sensor Source (Adafruit Feather M0: EID ipn:1.1)"
+            depends on BOARD_ADAFRUIT_FEATHER_M0 || BOARD_CUSTOM
 
         config MUON_NODE_ROLE_B
-            bool "Node B (Gateway / Relay: EID ipn:2.1)"
+            bool "Node B: Gateway / Relay (Adafruit Feather M0: EID ipn:2.1)"
+            depends on BOARD_ADAFRUIT_FEATHER_M0 || BOARD_CUSTOM
+
+        config MUON_NODE_ROLE_ESP32S3_GATEWAY
+            bool "Node B: Gateway / Relay (Waveshare ESP32-S3-LR1121: EID ipn:2.1)"
+            depends on BOARD_WAVESHARE_ESP32S3_LR1121 || CHIP_ESP32S3 || BOARD_CUSTOM
+
+        config MUON_NODE_ROLE_CUSTOM
+            bool "Custom / User-Defined Node Profile"
     endchoice
 
     config MUON_LOCAL_NODE_ID
         int "Local Node Number"
         default 1 if MUON_NODE_ROLE_A
-        default 2 if MUON_NODE_ROLE_B
+        default 2 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY
+        default 1
 
     config MUON_REMOTE_NODE_ID
         int "Remote Destination Node Number"
         default 2 if MUON_NODE_ROLE_A
-        default 1 if MUON_NODE_ROLE_B
+        default 1 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY
+        default 2
 endmenu
 
 menu "muON Network Layer"

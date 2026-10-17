@@ -30,4 +30,33 @@ if MUON_UART_COBS_CL_ENABLED
         help
           Requests and accepts time sync frames (UARTCL_FLAG_SYNC) from the Gateway.
 
+    if TOOLCHAIN_ESP_IDF || CHIP_ESP32S3
+    menu "ESP-IDF Hardware UART Configuration"
+        config MUON_UART_ESP_PORT
+            int "UART Peripheral Number (0 = UART_NUM_0, 1 = UART_NUM_1)"
+            default 0
+            range 0 2
+            help
+              ESP32-S3 hardware UART controller number.
+
+        config MUON_UART_ESP_PIN_TX
+            int "UART TX GPIO Pin"
+            default 43
+            help
+              ESP32-S3 TX pin (Default 43 for UART0 on Waveshare/DevKit).
+
+        config MUON_UART_ESP_PIN_RX
+            int "UART RX GPIO Pin"
+            default 44
+            help
+              ESP32-S3 RX pin (Default 44 for UART0 on Waveshare/DevKit).
+
+        config MUON_UART_ESP_RX_BUFFER_SIZE
+            int "UART RX Ring Buffer Size (bytes)"
+            default 2048
+            help
+              Internal driver ring buffer size allocated for UART reception.
+    endmenu
+    endif
+
 endif

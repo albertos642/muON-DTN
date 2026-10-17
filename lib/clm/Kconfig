@@ -20,4 +20,13 @@ config MUON_CLM_MAX_ADAPTERS
     help
       Maximum number of active convergence layer adapters supported simultaneously.
 
+if HAS_DUAL_CORE
+config MUON_CLM_TICK_CORE_ID
+    int "CLM Tick Task Core ID"
+    default 1
+    range 0 1
+    help
+      CPU Core executing the CLM tick loop and radio link processing (1 = Network Link Core).
+endif
+
 endif # MUON_CLM

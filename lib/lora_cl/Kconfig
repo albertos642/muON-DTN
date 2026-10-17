@@ -22,45 +22,114 @@ if MUON_LORA_CL_ENABLED
 
     choice
         prompt "LoRa Modem Hardware Driver"
+        default MUON_LORA_MODEM_LR1121 if BOARD_WAVESHARE_ESP32S3_LR1121
+        default MUON_LORA_MODEM_MOCK if BOARD_NATIVE_POSIX || CHIP_HOST_NATIVE
         default MUON_LORA_MODEM_SX1276
         help
           Select the physical LoRa transceiver chip.
 
         config MUON_LORA_MODEM_SX1276
             bool "Semtech SX1276 (e.g. Adafruit Feather M0 RFM95W)"
+            depends on HAS_LORA_SX1276 || BOARD_CUSTOM || !CHIP_HOST_NATIVE
+
+        config MUON_LORA_MODEM_LR1121
+            bool "Semtech LR1121 (e.g. Waveshare ESP32-S3-LR1121-HF)"
+            depends on HAS_LORA_LR1121 || CHIP_ESP32S3 || BOARD_CUSTOM
 
         config MUON_LORA_MODEM_SX1278
             bool "Semtech SX1278 (433MHz)"
+            depends on BOARD_CUSTOM
 
         config MUON_LORA_MODEM_SX1272
             bool "Semtech SX1272"
+            depends on BOARD_CUSTOM
 
         config MUON_LORA_MODEM_SX1262
             bool "Semtech SX1262"
+            depends on BOARD_CUSTOM
 
         config MUON_LORA_MODEM_MOCK
             bool "Mock Modem (Simulation / Native)"
     endchoice
 
-    config MUON_LORA_PIN_CS
-        int "SPI Chip Select (NSS) Pin"
-        default 8
-        depends on !MUON_LORA_MODEM_MOCK
+    if MUON_LORA_MODEM_SX1276 || MUON_LORA_MODEM_SX1278 || MUON_LORA_MODEM_SX1272
+        config MUON_LORA_PIN_CS
+            int "SPI Chip Select (NSS) Pin"
+            default 8
 
-    config MUON_LORA_PIN_DIO0
-        int "DIO0 (IRQ) Pin"
-        default 3
-        depends on !MUON_LORA_MODEM_SX1262 && !MUON_LORA_MODEM_MOCK
+        config MUON_LORA_PIN_DIO0
+            int "DIO0 (IRQ) Pin"
+            default 3
 
-    config MUON_LORA_PIN_RESET
-        int "Reset (RST) Pin"
-        default 4
-        depends on !MUON_LORA_MODEM_MOCK
+        config MUON_LORA_PIN_RESET
+            int "Reset (RST) Pin"
+            default 4
+    endif
 
-    config MUON_LORA_PIN_DIO1
-        int "DIO1 Pin (SX1262 only)"
-        default 6
-        depends on MUON_LORA_MODEM_SX1262
+    if MUON_LORA_MODEM_SX1262
+        config MUON_LORA_SX1262_PIN_CS
+            int "SX1262 Chip Select (NSS) Pin"
+            default 8
+
+        config MUON_LORA_SX1262_PIN_DIO1
+            int "SX1262 DIO1 (IRQ) Pin"
+            default 6
+
+        config MUON_LORA_SX1262_PIN_RESET
+            int "SX1262 Reset (RST) Pin"
+            default 4
+    endif
+
+    if MUON_LORA_MODEM_LR1121
+    menu "Semtech LR1121 Hardware Configuration"
+        config MUON_LORA_LR1121_PIN_CS
+            int "LR1121 NSS (CS) GPIO"
+            default 42
+
+        config MUON_LORA_LR1121_PIN_SCK
+            int "LR1121 SCK (CLK) GPIO"
+            default 40
+
+        config MUON_LORA_LR1121_PIN_MOSI
+            int "LR1121 MOSI GPIO"
+            default 45
+
+        config MUON_LORA_LR1121_PIN_MISO
+            int "LR1121 MISO GPIO"
+            default 46
+
+        config MUON_LORA_LR1121_PIN_RESET
+            int "LR1121 NRESET GPIO"
+            default 39
+
+        config MUON_LORA_LR1121_PIN_BUSY
+            int "LR1121 BUSY GPIO"
+            default 41
+
+        config MUON_LORA_LR1121_PIN_IRQ
+            int "LR1121 DIO9 (IRQ) GPIO"
+            default 38
+
+        config MUON_LORA_LR1121_TCXO_ENABLED
+            bool "Enable 32 MHz TCXO (VTCXO 3.0V supply)"
+            default y
+            help
+              Commands LR1121 to supply 3.0V to the 32 MHz TCXO via VTCXO pin.
+
+        config MUON_LORA_LR1121_RF_SWITCH_ENABLED
+            bool "Enable RTC6603SP RF Switch Control (DIO5/DIO6)"
+            default y
+            help
+              Configures LR1121 DIO5/DIO6 to drive RTC6603SP RF switch for Sub-GHz HF band.
+
+        config MUON_LORA_LR1121_SPI_HOST
+            int "ESP-IDF SPI Host Controller (2 = SPI2_HOST, 3 = SPI3_HOST)"
+            default 2
+            range 1 3
+            help
+              SPI Host controller used by ESP-IDF driver (SPI2_HOST = FSPI).
+    endmenu
+    endif
 
     config MUON_LORA_FREQ_MHZ
         int "Carrier Frequency (MHz)"

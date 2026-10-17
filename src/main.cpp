@@ -7,6 +7,8 @@
  * @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
  */
 
+#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
+
 #include <Arduino.h>
 #include <FreeRTOS.h>
 #include <task.h>
@@ -671,3 +673,5 @@ void setup() {
 void loop() {
     // Empty - FreeRTOS handles execution
 }
+
+#endif // ARDUINO
