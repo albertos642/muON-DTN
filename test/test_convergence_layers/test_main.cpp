@@ -601,6 +601,60 @@ void test_paper_experiment_two_nodes_exchange(void) {
     TEST_ASSERT_EQUAL_STRING(telemetryData, receivedData);
 }
 
+// ----------------------------------------------------------------------------
+// 13. LoRaCL Out-of-Order Segment Reassembly (D-08)
+// ----------------------------------------------------------------------------
+void test_lora_out_of_order_segment_reassembly(void) {
+    RamStorage storageRx;
+    MockLoRaModem modemRx;
+    LoRaConfig config = {868.0, 9, 250.0, 5, 14, 0x12, 8};
+    LoRaConvergenceLayer loraRx(0, &modemRx, &storageRx, config, false);
+    loraRx.begin();
+
+    // Bundle total = 2 segments. MTU is 255 -> maxPayload = 252 bytes.
+    // Segment 1 (index 1): 50 bytes of 0xBB
+    // Segment 0 (index 0): 252 bytes of 0xAA
+    uint8_t pkt1[3 + 50];
+    LoRaCL_Header hdr1;
+    hdr1.control_session = makeControlWord(LORA_TYPE_SEGMENT, LORA_SC_UNRELIABLE, 7);
+    hdr1.data.total_segments = 2;
+    hdr1.data.segment_index = 1;
+    memcpy(pkt1, &hdr1, 3);
+    memset(pkt1 + 3, 0xBB, 50);
+
+    uint8_t pkt0[3 + 252];
+    LoRaCL_Header hdr0;
+    hdr0.control_session = makeControlWord(LORA_TYPE_SEGMENT, LORA_SC_UNRELIABLE, 7);
+    hdr0.data.total_segments = 2;
+    hdr0.data.segment_index = 0;
+    memcpy(pkt0, &hdr0, 3);
+    memset(pkt0 + 3, 0xAA, 252);
+
+    // Inject Segment 1 FIRST!
+    modemRx.injectPacket(pkt1, sizeof(pkt1));
+    // Inject Segment 0 SECOND!
+    modemRx.injectPacket(pkt0, sizeof(pkt0));
+
+    dispatchAllEvents();
+
+    TEST_ASSERT_TRUE(g_seenRxReady);
+    StorageHandle_t hRx = g_lastRxHandle;
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, hRx);
+    TEST_ASSERT_EQUAL_UINT32(252 + 50, storageRx.getSize(hRx));
+
+    uint8_t rxBuffer[302];
+    storageRx.readData(hRx, 0, rxBuffer, sizeof(rxBuffer));
+
+    // First 252 bytes must be 0xAA (from segment 0)
+    for (size_t i = 0; i < 252; i++) {
+        TEST_ASSERT_EQUAL_HEX8(0xAA, rxBuffer[i]);
+    }
+    // Following 50 bytes must be 0xBB (from segment 1)
+    for (size_t i = 252; i < 302; i++) {
+        TEST_ASSERT_EQUAL_HEX8(0xBB, rxBuffer[i]);
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -618,6 +672,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_lora_notified_service_with_ack);
     RUN_TEST(test_lora_reassembly_timeout_and_rollback);
     RUN_TEST(test_paper_experiment_two_nodes_exchange);
+    RUN_TEST(test_lora_out_of_order_segment_reassembly);
 
     return UNITY_END();
 }

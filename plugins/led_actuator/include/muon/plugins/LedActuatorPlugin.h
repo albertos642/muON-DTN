@@ -62,6 +62,7 @@ public:
     // IPlugin interface
     bool begin() override;
     void onEvent(const ggg::system::SystemEvent& event) override;
+    bool requiresTick() const override { return false; }
     void tick() override {}
     void end();
 

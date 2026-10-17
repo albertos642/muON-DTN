@@ -10,7 +10,7 @@
 #ifndef MUON_PLUGINS_BME280_PLUGIN_H
 #define MUON_PLUGINS_BME280_PLUGIN_H
 
-#include <ggg/system/SystemBus.h>
+#include <ggg/core/IPlugin.h>
 #include <muon/bpa/BundleAgent.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -158,7 +158,7 @@ private:
  * formats a compact string on the stack using a configurable template (Zero-Malloc),
  * and sends a DTN bundle.
  */
-class Bme280Plugin : public ggg::system::IEventListener {
+class Bme280Plugin : public ggg::core::IPlugin {
 public:
     Bme280Plugin(IBme280Driver* driver,
                  muon::bpa::BundleAgent* bpa,
@@ -176,12 +176,15 @@ public:
     /**
      * @brief Initialises sensor hardware and subscribes to the SystemBus.
      */
-    bool begin();
+    bool begin() override;
 
     /**
      * @brief SystemBus listener callback that reacts to the configured trigger event.
      */
     void onEvent(const ggg::system::SystemEvent& event) override;
+
+    bool requiresTick() const override { return false; }
+    void tick() override {}
 
     /**
      * @brief Manually triggers a telemetry read and DTN bundle transmission.

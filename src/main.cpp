@@ -13,6 +13,7 @@
 #include <semphr.h>
 
 #include <ggg/system/SystemBus.h>
+#include <ggg/core/PluginRegistry.h>
 #if defined(CONFIG_MUON_STORAGE_BACKEND_SPI_FLASH) || defined(CONFIG_GGG_STORAGE_FLASH_SPI)
 #include <ggg/plugins/SpiFlashStorage.h>
 #if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
@@ -295,7 +296,7 @@ static StaticSemaphore_t g_spiMutexBuffer;
 #endif
 
 extern "C" {
-void muonSpiInit() {
+void gggSpiInit() {
     if (g_spiMutex == nullptr) {
 #if defined(configSUPPORT_STATIC_ALLOCATION) && (configSUPPORT_STATIC_ALLOCATION == 1)
         g_spiMutex = xSemaphoreCreateMutexStatic(&g_spiMutexBuffer);
@@ -305,13 +306,13 @@ void muonSpiInit() {
     }
 }
 
-void muonSpiLock() {
+void gggSpiLock() {
     if (g_spiMutex != nullptr && xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
         xSemaphoreTake(g_spiMutex, portMAX_DELAY);
     }
 }
 
-void muonSpiUnlock() {
+void gggSpiUnlock() {
     if (g_spiMutex != nullptr && xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
         xSemaphoreGive(g_spiMutex);
     }
@@ -319,9 +320,9 @@ void muonSpiUnlock() {
 }
 #else
 extern "C" {
-void muonSpiInit() {}
-void muonSpiLock() {}
-void muonSpiUnlock() {}
+void gggSpiInit() {}
+void gggSpiLock() {}
+void gggSpiUnlock() {}
 }
 #endif
 
@@ -394,17 +395,13 @@ static void ClmTickTask(void *pvParameters) {
             g_loraModem.handleInterrupt();
         }
 
-#if defined(CONFIG_GGG_PLUGIN_BUTTON)
-        g_buttonPlugin.tick();
-#endif
+        // Framework plugin ticking: only plugins requiring periodic polling are ticked
+        ggg::core::PluginRegistry::getInstance().tickAll();
 
         g_clm.tickAll();
 
-#if defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY)
-#if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
+#if defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY) && defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
         g_oledPlugin.setHostConnected(g_uartCl.isHostConnected());
-#endif
-        g_oledPlugin.tick(millis());
 #endif
 
         secondCounter++;
@@ -503,7 +500,7 @@ void setup() {
 #endif
 
     // 1. Initialise SPI Mutex, SystemBus and Storage
-    muonSpiInit();
+    gggSpiInit();
     ggg::system::SystemBus::getInstance().init();
     ggg::system::SystemBus::getInstance().subscribe(&g_appListener);
     if (g_storage.begin()) {
@@ -546,6 +543,7 @@ void setup() {
 
 #if defined(CONFIG_MUON_PLUGIN_RTC_DS3231)
     if (g_rtcPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_rtcPlugin);
         MUON_LOGLN(F("[RTC] DS3231 initialized successfully."));
     } else {
         MUON_LOGLN(F("[RTC] WARNING: DS3231 not detected on I2C bus; using internal timer fallback."));
@@ -559,12 +557,14 @@ void setup() {
     g_oledPlugin.setRoleString("Node B (2.1)");
 #endif
     if (g_oledPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_oledPlugin);
         MUON_LOGLN(F("[OLED] Display initialized successfully."));
     }
 #endif
 
 #if defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
     if (g_bmePlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_bmePlugin);
         if (g_bmePlugin.isSensorDetected()) {
             MUON_LOGLN(F("[BME280] Sensor detected on I2C bus (forced mode)."));
         } else {
@@ -575,12 +575,14 @@ void setup() {
 
 #if defined(CONFIG_GGG_PLUGIN_BUTTON)
     if (g_buttonPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_buttonPlugin);
         MUON_LOGLN(F("[Button] Pushbutton plugin active on Pin 5 (active-low pullup)."));
     }
 #endif
 
 #if defined(CONFIG_MUON_PLUGIN_LED_ACTUATOR)
     if (g_ledPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_ledPlugin);
         MUON_LOGLN(F("[Actuator] LED Actuator plugin registered (service 2)."));
     }
 #endif

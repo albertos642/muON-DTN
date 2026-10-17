@@ -14,8 +14,8 @@
 #include "muon/common/Logger.h"
 
 extern "C" {
-__attribute__((weak)) void muonSpiLock() {}
-__attribute__((weak)) void muonSpiUnlock() {}
+__attribute__((weak)) void gggSpiLock() {}
+__attribute__((weak)) void gggSpiUnlock() {}
 }
 
 namespace muon {
@@ -34,7 +34,7 @@ bool RadioLibLoRaModem::begin(const LoRaConfig& config, IModemCallback* callback
     _callback = callback;
     _lastConfig = config;
 
-    muonSpiLock();
+    gggSpiLock();
     int state = _radio.begin(
         config.frequencyMHz,
         config.bandwidthKHz,
@@ -47,12 +47,12 @@ bool RadioLibLoRaModem::begin(const LoRaConfig& config, IModemCallback* callback
     );
 
     if (state != RADIOLIB_ERR_NONE) {
-        muonSpiUnlock();
+        gggSpiUnlock();
         return false;
     }
 
     _radio.setCrcFiltering(true);
-    muonSpiUnlock();
+    gggSpiUnlock();
     return true;
 }
 
@@ -69,7 +69,7 @@ bool RadioLibLoRaModem::transmitAsync(const uint8_t* buffer, size_t length) {
     MUON_LOG_U32(_lastConfig.spreadingFactor);
     MUON_LOG_LN("");
 
-    muonSpiLock();
+    gggSpiLock();
     _radio.standby();
     _radio.finishTransmit();
 
@@ -80,34 +80,34 @@ bool RadioLibLoRaModem::transmitAsync(const uint8_t* buffer, size_t length) {
         MUON_LOG_I32(state);
         MUON_LOG_LN("");
         _currentAction = Action::IDLE;
-        muonSpiUnlock();
+        gggSpiUnlock();
         return false;
     }
-    muonSpiUnlock();
+    gggSpiUnlock();
 
     return true;
 }
 
 void RadioLibLoRaModem::startReceive() {
-    muonSpiLock();
+    gggSpiLock();
     _currentAction = Action::RX_IN_PROGRESS;
     _radio.startReceive();
-    muonSpiUnlock();
+    gggSpiUnlock();
 }
 
 void RadioLibLoRaModem::forceStandby() {
-    muonSpiLock();
+    gggSpiLock();
     _currentAction = Action::IDLE;
     _radio.standby();
     _radio.finishTransmit();
-    muonSpiUnlock();
+    gggSpiUnlock();
 }
 
 size_t RadioLibLoRaModem::receive(uint8_t* buffer, size_t maxLength) {
-    muonSpiLock();
+    gggSpiLock();
     size_t length = _radio.getPacketLength();
     if (length == 0 || length > maxLength) {
-        muonSpiUnlock();
+        gggSpiUnlock();
         return 0;
     }
 
@@ -116,7 +116,7 @@ size_t RadioLibLoRaModem::receive(uint8_t* buffer, size_t maxLength) {
     _cachedSnr = _radio.getSNR();
 
     int state = _radio.readData(buffer, length);
-    muonSpiUnlock();
+    gggSpiUnlock();
     if (state == RADIOLIB_ERR_NONE) {
         return length;
     }
@@ -129,18 +129,18 @@ void RadioLibLoRaModem::handleInterrupt() {
     }
 
     if (_currentAction == Action::TX_IN_PROGRESS) {
-        muonSpiLock();
+        gggSpiLock();
         _currentAction = Action::IDLE;
         _radio.finishTransmit();
-        muonSpiUnlock();
+        gggSpiUnlock();
         MUON_LOG_LN("[Radio] SX1276 DIO0 IRQ: TxDone (finishTransmit completed)");
         _callback->onTxDone();
     } else {
-        muonSpiLock();
+        gggSpiLock();
         size_t len = _radio.getPacketLength();
         if (len > 0) {
             _currentAction = Action::IDLE;
-            muonSpiUnlock();
+            gggSpiUnlock();
             MUON_LOG_STR("[Radio] SX1276 DIO0 IRQ: RxDone, packet len=");
             MUON_LOG_U32(len);
             MUON_LOG_LN(" B");
@@ -151,7 +151,7 @@ void RadioLibLoRaModem::handleInterrupt() {
                 _currentAction = Action::RX_IN_PROGRESS;
                 _radio.startReceive();
             }
-            muonSpiUnlock();
+            gggSpiUnlock();
         }
     }
 }

@@ -11,6 +11,7 @@
 #define MUON_PLUGINS_RTC_DS3231_PLUGIN_H
 
 #include <ggg/system/SystemBus.h>
+#include <ggg/core/IPlugin.h>
 #include <muon/bpa/ITimeProvider.h>
 #include <muon/bpa/BundleAgent.h>
 #include <stdint.h>
@@ -207,7 +208,7 @@ private:
  * @brief DS3231 RTC Plugin implementing muon::bpa::ITimeProvider.
  * Maintains accurate DTN time, listens to timesync frames, and provides millisecond interpolation.
  */
-class RtcDs3231Plugin : public muon::bpa::ITimeProvider, public ggg::system::IEventListener {
+class RtcDs3231Plugin : public muon::bpa::ITimeProvider, public ggg::core::IPlugin {
 public:
     RtcDs3231Plugin(IRtcHardwareHal* hal,
                     uint8_t i2cAddress = CONFIG_MUON_RTC_DS3231_I2C_ADDRESS,
@@ -220,7 +221,13 @@ public:
     /**
      * @brief Initialises the RTC hardware and subscribes to the SystemBus.
      */
-    bool begin();
+    bool begin() override;
+
+    /**
+     * @brief IPlugin periodic tick requirements - purely reactive.
+     */
+    bool requiresTick() const override { return false; }
+    void tick() override {}
 
     /**
      * @brief ITimeProvider contract returning current DTN timestamp (seconds).

@@ -102,6 +102,16 @@ void OledDisplayPlugin::forceRedraw() {
     }
 }
 
+void OledDisplayPlugin::tick() {
+#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
+    tick(millis());
+#else
+    static uint32_t s_hostMillis = 0;
+    s_hostMillis += 100;
+    tick(s_hostMillis);
+#endif
+}
+
 void OledDisplayPlugin::tick(uint32_t nowMs) {
     if (!_isInitialized) {
         return;

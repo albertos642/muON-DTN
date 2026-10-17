@@ -428,7 +428,9 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
             uint32_t bit = 1UL << (segIdx % 32);
             if ((_rxSegmentBitmask[wordIdx] & bit) == 0) {
                 _rxSegmentBitmask[wordIdx] |= bit;
-                _storage->writeData(_rxBundleHandle, payload, payloadLen);
+                size_t maxPayload = _modem->getMTU() - 3;
+                size_t segOffset = static_cast<size_t>(segIdx) * maxPayload;
+                _storage->writeDataAt(_rxBundleHandle, segOffset, payload, payloadLen);
                 _rxSegmentsReceivedCount++;
                 _rxStartTimeMs = getNowMs();
             }

@@ -63,6 +63,7 @@ menu "muON Storage Backend Configuration"
     config MUON_STORAGE_BACKEND_SPI_FLASH
         bool "External SPI NOR Flash Storage (ggg::plugins::SpiFlashStorage)"
         depends on GGG_PLUGIN_SPI_FLASH_STORAGE
+        select GGG_STORAGE_CUSTOM_OVERRIDE
         help
           Non-volatile SPI Flash storage (e.g. Winbond W25Q64).
           Only selectable when GGG SPI Flash Storage plugin is enabled.

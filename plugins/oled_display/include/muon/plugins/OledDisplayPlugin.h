@@ -11,6 +11,7 @@
 #define MUON_PLUGINS_OLED_DISPLAY_PLUGIN_H
 
 #include <ggg/system/SystemBus.h>
+#include <ggg/core/IPlugin.h>
 #include <ggg/hal/IStorage.h>
 #include <muon/bpa/ITimeProvider.h>
 #include <stdint.h>
@@ -366,7 +367,7 @@ private:
 /**
  * @brief OLED Display Plugin listening to SystemBus events and driving IOledRenderer.
  */
-class OledDisplayPlugin : public ggg::system::IEventListener {
+class OledDisplayPlugin : public ggg::core::IPlugin {
 public:
     OledDisplayPlugin(IOledRenderer* renderer, 
                       ggg::hal::IStorage* storage, 
@@ -380,12 +381,22 @@ public:
     /**
      * @brief Initialises the display and subscribes to the SystemBus.
      */
-    bool begin();
+    bool begin() override;
 
     /**
      * @brief Event listener callback invoked when events are dispatched on SystemBus.
      */
     void onEvent(const ggg::system::SystemEvent& event) override;
+
+    /**
+     * @brief IPlugin tick contract - requires periodic screen refresh.
+     */
+    bool requiresTick() const override { return true; }
+
+    /**
+     * @brief IPlugin tick contract.
+     */
+    void tick() override;
 
     /**
      * @brief Periodic refresh call to update screen non-blockingly at controlled framerate.
