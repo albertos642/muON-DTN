@@ -35,7 +35,7 @@
 #define ION_UARTCOBS_FLAG_SYNC  0x08
 
 struct IonUartCobsDescriptor {
-    char     uart_file_descriptor[50];
+    char     uart_file_descriptor[256];
     uint32_t baud_rate;
     int      isOpen;
 };
@@ -124,9 +124,9 @@ static int ione_parse_uart_cobs_spec(const char *socketSpec, IonUartCobsDescript
     if (socketSpec == NULL || *socketSpec == '\0' || uart == NULL) return -1;
     char *copy = strdup(socketSpec);
     if (!copy) return -1;
-    char *delim = strchr(copy, ',');
+    char *delim = strrchr(copy, ',');
     if (!delim) {
-        delim = strchr(copy, ':');
+        delim = strrchr(copy, ':');
     }
     if (!delim) {
         free(copy);
@@ -630,6 +630,12 @@ void test_parse_uart_cobs_spec_robustness(void) {
     int r3 = ione_parse_uart_cobs_spec("/dev/ttyUSB0:115200", &desc);
     TEST_ASSERT_EQUAL(0, r3);
     TEST_ASSERT_EQUAL_STRING("/dev/ttyUSB0", desc.uart_file_descriptor);
+    TEST_ASSERT_EQUAL_UINT32(115200, desc.baud_rate);
+
+    // 3b. Valid spec with colons inside device path (e.g. Espressif by-id path with MAC address)
+    int r3b = ione_parse_uart_cobs_spec("/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_1C:DB:D4:80:8F:04-if00:115200", &desc);
+    TEST_ASSERT_EQUAL(0, r3b);
+    TEST_ASSERT_EQUAL_STRING("/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_1C:DB:D4:80:8F:04-if00", desc.uart_file_descriptor);
     TEST_ASSERT_EQUAL_UINT32(115200, desc.baud_rate);
 
     // 4. Invalid: missing delimiter (Must NOT crash/segfault, must return -1)
