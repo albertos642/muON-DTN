@@ -18,6 +18,7 @@ idf_component_register(
         "../lib/lora_cl/src/Lr1121LoRaModem.cpp"
         "../lib/uart_cobs_cl/src/UartCobsConvergenceLayer.cpp"
         "../lib/uart_cobs_cl/src/EspUartStream.cpp"
+        "../lib/uart_cobs_cl/src/EspUsbSerialJtagStream.cpp"
         "../lib/uart_cobs_cl/src/CobsCodec.cpp"
         "../lib/uart_cobs_cl/src/Crc16Ccitt.cpp"
     INCLUDE_DIRS 
@@ -35,4 +36,5 @@ idf_component_register(
         nvs_flash
         esp_timer
         esp_hw_support
+        esp_driver_usb_serial_jtag
 )

@@ -30,6 +30,7 @@
 #include <muon/lora/Lr1121LoRaModem.h>
 #include <muon/uartcobs/UartCobsConvergenceLayer.h>
 #include <muon/uartcobs/EspUartStream.h>
+#include <muon/uartcobs/EspUsbSerialJtagStream.h>
 
 static const char* TAG = "muON-ESP32S3";
 
@@ -89,12 +90,17 @@ static muon::lora::LoRaConvergenceLayer s_loraCl(
     1000  // ACK timeout ms
 );
 
-// UART-COBS Gateway Stream and Convergence Layer
-static muon::uartcobs::EspUartStream s_uartStream(UART_NUM_0);
+// UART-COBS Gateway Stream and Convergence Layer (USB-Serial-JTAG or Hardware UART)
+#if defined(CONFIG_MUON_UART_ESP_USE_HARDWARE_UART)
+static muon::uartcobs::EspUartStream s_transportStream(UART_NUM_0);
+#else
+static muon::uartcobs::EspUsbSerialJtagStream s_transportStream;
+#endif
+
 static muon::uartcobs::UartCobsConvergenceLayer s_uartCobsCl(
     1, // Link ID 1 = UART
-    &s_uartStream,
-    &s_uartStream,
+    &s_transportStream,
+    &s_transportStream,
     &s_ramStorage,
     true // Time Sync enabled
 );
@@ -193,23 +199,43 @@ extern "C" void app_main(void) {
     }
 
     // 6. Initialize UARTCL-COBS Gateway Stream (Link 1)
+    s_uartCobsCl.setTimeProvider([]() -> uint32_t {
+        return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+    });
+
+    size_t rxBufSize = 2048;
+#if defined(CONFIG_MUON_UART_ESP_RX_BUFFER_SIZE)
+    rxBufSize = CONFIG_MUON_UART_ESP_RX_BUFFER_SIZE;
+#endif
+
+#if defined(CONFIG_MUON_UART_ESP_USE_HARDWARE_UART)
     int txPin = 43;
     int rxPin = 44;
 #if defined(CONFIG_MUON_UART_ESP_PIN_TX)
     txPin = CONFIG_MUON_UART_ESP_PIN_TX;
     rxPin = CONFIG_MUON_UART_ESP_PIN_RX;
 #endif
-    s_uartCobsCl.setTimeProvider([]() -> uint32_t {
-        return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-    });
-    if (s_uartStream.begin(115200, txPin, rxPin, 2048)) {
+    if (s_transportStream.begin(115200, txPin, rxPin, rxBufSize)) {
         s_clm.registerAdapter(&s_uartCobsCl);
-        ESP_LOGI(TAG, "UARTCL-COBS registered on Link 1 (TX:%d, RX:%d)", txPin, rxPin);
+        ESP_LOGI(TAG, "UARTCL-COBS registered on Link 1 (Hardware UART0, TX:%d, RX:%d)", txPin, rxPin);
     } else {
-        ESP_LOGE(TAG, "Failed to initialize UARTCL-COBS stream!");
+        ESP_LOGE(TAG, "Failed to initialize Hardware UART0 stream!");
     }
+#else
+    if (s_transportStream.begin(rxBufSize, rxBufSize)) {
+        s_clm.registerAdapter(&s_uartCobsCl);
+        ESP_LOGI(TAG, "UARTCL-COBS registered on Link 1 (Native USB-C / USB_SERIAL_JTAG)");
+    } else {
+        ESP_LOGE(TAG, "Failed to initialize USB-Serial-JTAG stream!");
+    }
+#endif
 
     s_clm.init();
+
+#if defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
+    // Silence console logs so the binary COBS stream is clean for IONe testbed operations
+    esp_log_level_set("*", ESP_LOG_NONE);
+#endif
 
     // 7. Pin SystemBus Task to Core 0 (Protocol Core)
     xTaskCreatePinnedToCore(

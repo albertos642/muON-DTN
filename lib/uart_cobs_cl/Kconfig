@@ -31,31 +31,53 @@ if MUON_UART_COBS_CL_ENABLED
           Requests and accepts time sync frames (UARTCL_FLAG_SYNC) from the Gateway.
 
     if TOOLCHAIN_ESP_IDF || CHIP_ESP32S3
-    menu "ESP-IDF Hardware UART Configuration"
-        config MUON_UART_ESP_PORT
-            int "UART Peripheral Number (0 = UART_NUM_0, 1 = UART_NUM_1)"
-            default 0
-            range 0 2
+    menu "ESP-IDF Transport & Port Configuration"
+        choice MUON_UART_ESP_TRANSPORT
+            prompt "Physical Interface for UARTCL-COBS"
+            default MUON_UART_ESP_USE_USB_SERIAL_JTAG
             help
-              ESP32-S3 hardware UART controller number.
+              Select the physical interface used by the UARTCL Convergence Layer.
 
-        config MUON_UART_ESP_PIN_TX
-            int "UART TX GPIO Pin"
-            default 43
-            help
-              ESP32-S3 TX pin (Default 43 for UART0 on Waveshare/DevKit).
+            config MUON_UART_ESP_USE_USB_SERIAL_JTAG
+                bool "Onboard USB-C Port (USB_SERIAL_JTAG /dev/ttyACM0)"
+                help
+                  Communicates directly over the native USB-C port with PC.
+                  Enables single-cable testbed operation matching Node B Feather M0.
 
-        config MUON_UART_ESP_PIN_RX
-            int "UART RX GPIO Pin"
-            default 44
+            config MUON_UART_ESP_USE_HARDWARE_UART
+                bool "Hardware UART0 GPIO Pins (TX:43, RX:44)"
+                help
+                  Communicates over physical header pins 43 and 44 using external USB-UART adapter.
+        endchoice
+
+        config MUON_UART_ESP_SILENCE_CONSOLE_LOGS
+            bool "Silence Diagnostic Console Logs (for clean binary testbed)"
+            default n
             help
-              ESP32-S3 RX pin (Default 44 for UART0 on Waveshare/DevKit).
+              Mutes ESP_LOG diagnostic output after startup to ensure ASCII text
+              does not collide with binary COBS frames on the active stream.
+              Keep disabled during troubleshooting.
+
+        if MUON_UART_ESP_USE_HARDWARE_UART
+            config MUON_UART_ESP_PORT
+                int "UART Peripheral Number (0 = UART_NUM_0, 1 = UART_NUM_1)"
+                default 0
+                range 0 2
+
+            config MUON_UART_ESP_PIN_TX
+                int "UART TX GPIO Pin"
+                default 43
+
+            config MUON_UART_ESP_PIN_RX
+                int "UART RX GPIO Pin"
+                default 44
+        endif
 
         config MUON_UART_ESP_RX_BUFFER_SIZE
-            int "UART RX Ring Buffer Size (bytes)"
+            int "Stream Buffer Size (bytes)"
             default 2048
             help
-              Internal driver ring buffer size allocated for UART reception.
+              Ring buffer size allocated for stream reception.
     endmenu
     endif
 
