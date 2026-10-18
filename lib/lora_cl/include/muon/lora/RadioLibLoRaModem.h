@@ -12,7 +12,7 @@
 
 #include "muon/lora/ILoRaModem.h"
 
-#if defined(ARDUINO) || !defined(TARGET_NATIVE)
+#if defined(ARDUINO)
 #include <Arduino.h>
 #include <SPI.h>
 #include <RadioLib.h>

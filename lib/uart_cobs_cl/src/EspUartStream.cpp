@@ -9,7 +9,7 @@
 
 #include "muon/uartcobs/EspUartStream.h"
 
-#if defined(ESP_PLATFORM) || defined(CONFIG_TOOLCHAIN_ESP_IDF)
+#if defined(ESP_PLATFORM)
 
 #include <esp_log.h>
 

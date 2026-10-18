@@ -12,7 +12,7 @@
 
 #include <ggg/hal/IStream.h>
 
-#if defined(ESP_PLATFORM) || defined(CONFIG_TOOLCHAIN_ESP_IDF)
+#if defined(ESP_PLATFORM)
 
 #include <driver/uart.h>
 #include <stdint.h>

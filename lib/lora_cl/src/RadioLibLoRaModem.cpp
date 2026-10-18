@@ -9,7 +9,7 @@
 
 #include "muon/lora/RadioLibLoRaModem.h"
 
-#if defined(ARDUINO) || !defined(TARGET_NATIVE)
+#if defined(ARDUINO)
 #include "muon/lora/LoRaDutyCycleTokenBucket.h"
 #include "muon/common/Logger.h"
 

@@ -9,7 +9,7 @@
 
 #include "muon/lora/Lr1121LoRaModem.h"
 
-#if defined(ESP_PLATFORM) || defined(CONFIG_TOOLCHAIN_ESP_IDF)
+#if defined(ESP_PLATFORM)
 
 #include <esp_rom_sys.h>
 #include <esp_log.h>
@@ -164,7 +164,7 @@ void Lr1121LoRaModem::resetHardware() {
 
 void Lr1121LoRaModem::configureTcxo() {
     // Opcode 0x0117: SetTcxoMode(3.0V = 0x06, timeout ~5ms = 164 ticks = 0x00, 0x00, 0xA4)
-    uint8_t cmd[5] = {0x01, 0x17, 0x06, 0x00, 0x00, 0xA4};
+    uint8_t cmd[6] = {0x01, 0x17, 0x06, 0x00, 0x00, 0xA4};
     sendCommand(cmd, 6);
 }
 

@@ -3,10 +3,12 @@
 .pioenvs/
 .piolibdeps/
 
-# Kconfig
+# Kconfig & ESP-IDF Generated Configs
 .config
 .config.old
 include/autoconf.h
+sdkconfig.*
+!sdkconfig.defaults
 
 # Editor, Language Server & OS
 .vscode/

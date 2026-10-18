@@ -7,12 +7,13 @@
  * @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
  */
 
-#if defined(ESP_PLATFORM) || defined(CONFIG_TOOLCHAIN_ESP_IDF)
+#if defined(ESP_PLATFORM)
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_log.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <nvs_flash.h>
 
 #include <ggg/system/SystemBus.h>
@@ -22,6 +23,7 @@
 #include <muon/bpa/BundleAgent.h>
 #include <muon/bpa/BundleMetadataTable.h>
 #include <muon/bpa/MuonEvents.h>
+#include <muon/bpa/ITimeProvider.h>
 #include <muon/clm/ConvergenceLayerManager.h>
 #include <muon/routing/StaticRoutingEngine.h>
 #include <muon/lora/LoRaConvergenceLayer.h>
@@ -29,18 +31,21 @@
 #include <muon/uartcobs/UartCobsConvergenceLayer.h>
 #include <muon/uartcobs/EspUartStream.h>
 
-#if __has_include("autoconf.h")
-#include "autoconf.h"
-#endif
-
 static const char* TAG = "muON-ESP32S3";
 
-// Core System Singletons
+// Time provider for ESP-IDF using esp_timer
+class EspTimeProvider : public muon::bpa::ITimeProvider {
+public:
+    uint32_t getDtnTimestamp() const override {
+        return static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
+    }
+};
+
+static EspTimeProvider s_timeProvider;
 static ggg::hal::RamStorage s_ramStorage;
-static muon::bpa::BundleMetadataTable s_metadataTable;
-static muon::bpa::BundleAgent s_bundleAgent;
 static muon::routing::StaticRoutingEngine s_routingEngine;
-static muon::clm::ConvergenceLayerManager s_clm;
+static muon::bpa::BundleAgent s_bundleAgent(&s_ramStorage, &s_timeProvider, &s_routingEngine);
+static muon::clm::ConvergenceLayerManager s_clm(&s_routingEngine, &s_ramStorage);
 
 // LR1121 Hardware Modem and LoRa Convergence Layer
 static muon::lora::Lr1121PinConfig s_lr1121Pins = {
@@ -63,13 +68,25 @@ static muon::lora::Lr1121PinConfig s_lr1121Pins = {
 #endif
 };
 
+static muon::lora::LoRaConfig s_loraConfig = {
+    .frequencyMHz    = 868.0f,
+    .spreadingFactor = 9,
+    .bandwidthKHz    = 250.0f,
+    .codingRate      = 5,
+    .txPowerDbm      = 14,
+    .syncWord        = 0x12,
+    .preambleLength  = 8
+};
+
 static muon::lora::Lr1121LoRaModem s_lr1121Modem(SPI2_HOST, s_lr1121Pins);
 static muon::lora::LoRaConvergenceLayer s_loraCl(
     0, // Link ID 0 = LoRa
     &s_lr1121Modem,
     &s_ramStorage,
-    muon::lora::LoRaServiceClass::NOTIFIED,
-    muon::lora::LoRaTxMode::NORMAL
+    s_loraConfig,
+    true, // Duty Cycle enabled
+    5000, // Reassembly timeout ms
+    1000  // ACK timeout ms
 );
 
 // UART-COBS Gateway Stream and Convergence Layer
@@ -78,7 +95,8 @@ static muon::uartcobs::UartCobsConvergenceLayer s_uartCobsCl(
     1, // Link ID 1 = UART
     &s_uartStream,
     &s_uartStream,
-    &s_ramStorage
+    &s_ramStorage,
+    true // Time Sync enabled
 );
 
 static TaskHandle_t s_systemBusTaskHandle = nullptr;
@@ -86,23 +104,36 @@ static TaskHandle_t s_clmTickTaskHandle = nullptr;
 
 // Core 0: SystemBus Event Dispatcher Task
 static void systemBusTask(void* pvParameters) {
-    ESP_LOGI(TAG, "SystemBusTask started on Core %d", xPortGetCoreID());
+    ESP_LOGI(TAG, "SystemBusTask running on Core %d", xPortGetCoreID());
     ggg::system::SystemBus::getInstance().processEventsTask();
     vTaskDelete(nullptr);
 }
 
 // Core 1: Physical Link & CLM Periodic Tick Task
 static void clmTickTask(void* pvParameters) {
-    ESP_LOGI(TAG, "ClmTickTask started on Core %d", xPortGetCoreID());
+    ESP_LOGI(TAG, "ClmTickTask running on Core %d", xPortGetCoreID());
     TickType_t xLastWakeTime = xTaskGetTickCount();
     const TickType_t xFrequency = pdMS_TO_TICKS(10); // 10 ms tick base
+    uint16_t secondCounter = 0;
 
     while (true) {
+        // Poll LR1121 IRQ pin (GPIO 38)
+        if (gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)) == 1) {
+            s_lr1121Modem.handleInterrupt();
+        }
+
         // Step physical network adapters (Duty cycle bucket, retransmission, ack timers)
         s_clm.tickAll();
 
         // Step registered active plugins (debouncing, sensors, marquee)
         ggg::core::PluginRegistry::getInstance().tickAll();
+
+        // 1-second BPA lifecycle tick (bundle TTL expiration, custody retry)
+        secondCounter++;
+        if (secondCounter >= 100) {
+            secondCounter = 0;
+            s_bundleAgent.tick();
+        }
 
         vTaskDelayUntil(&xLastWakeTime, xFrequency);
     }
@@ -121,6 +152,13 @@ extern "C" void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
+    // 0. Initialize Storage Subsystem
+    if (!s_ramStorage.begin()) {
+        ESP_LOGE(TAG, "Failed to initialize RAM Storage!");
+    } else {
+        ESP_LOGI(TAG, "RAM Storage backend initialized successfully.");
+    }
+
     // 1. Initialize SystemBus singleton
     ggg::system::SystemBus& bus = ggg::system::SystemBus::getInstance();
     bus.init();
@@ -130,7 +168,7 @@ extern "C" void app_main(void) {
 #if defined(CONFIG_MUON_LOCAL_NODE_ID)
     localNode = CONFIG_MUON_LOCAL_NODE_ID;
 #endif
-    s_bundleAgent.init(localNode, &s_ramStorage, &s_metadataTable);
+    s_bundleAgent.init(muon::bpa::IpnEndpointId(localNode, 1));
     bus.subscribe(&s_bundleAgent);
 
     // 3. Configure Static Routing Table
@@ -138,26 +176,16 @@ extern "C" void app_main(void) {
     s_routingEngine.addRoute(1, 0);
     // Route ipn:3.* (Linux PC IONe Gateway)    -> Link 1 (UARTCL-COBS)
     s_routingEngine.addRoute(3, 1);
-    s_routingEngine.setDefaultLink(0);
-    s_routingEngine.setLocalNodeId(localNode);
-    bus.subscribe(&s_routingEngine);
+    s_routingEngine.setDefaultRoute(0);
 
     // 4. Initialize Convergence Layer Manager (CLM)
-    s_clm.init();
     bus.subscribe(&s_clm);
 
     // 5. Initialize LR1121 LoRa Convergence Layer (Link 0)
-    muon::lora::LoRaConfig loraCfg = {
-        .frequencyMHz    = 868.0f,
-        .spreadingFactor = 9,
-        .bandwidthKHz    = 250.0f,
-        .codingRate      = 5,
-        .txPowerDbm      = 14,
-        .syncWord        = 0x12,
-        .preambleLength  = 8
-    };
-
-    if (s_loraCl.begin(loraCfg)) {
+    s_loraCl.setTimeProvider([]() -> uint32_t {
+        return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+    });
+    if (s_loraCl.begin()) {
         s_clm.registerAdapter(&s_loraCl);
         ESP_LOGI(TAG, "LoRaCL (LR1121 @ 868MHz) registered on Link 0");
     } else {
@@ -171,13 +199,17 @@ extern "C" void app_main(void) {
     txPin = CONFIG_MUON_UART_ESP_PIN_TX;
     rxPin = CONFIG_MUON_UART_ESP_PIN_RX;
 #endif
+    s_uartCobsCl.setTimeProvider([]() -> uint32_t {
+        return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+    });
     if (s_uartStream.begin(115200, txPin, rxPin, 2048)) {
-        s_uartCobsCl.begin();
         s_clm.registerAdapter(&s_uartCobsCl);
         ESP_LOGI(TAG, "UARTCL-COBS registered on Link 1 (TX:%d, RX:%d)", txPin, rxPin);
     } else {
-        ESP_LOGE(TAG, "Failed to initialize UARTCL-COBS!");
+        ESP_LOGE(TAG, "Failed to initialize UARTCL-COBS stream!");
     }
+
+    s_clm.init();
 
     // 7. Pin SystemBus Task to Core 0 (Protocol Core)
     xTaskCreatePinnedToCore(

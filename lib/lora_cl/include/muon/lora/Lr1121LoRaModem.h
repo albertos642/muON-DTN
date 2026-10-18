@@ -12,7 +12,7 @@
 
 #include "muon/lora/ILoRaModem.h"
 
-#if defined(ESP_PLATFORM) || defined(CONFIG_TOOLCHAIN_ESP_IDF)
+#if defined(ESP_PLATFORM)
 
 #include <driver/spi_master.h>
 #include <driver/gpio.h>
