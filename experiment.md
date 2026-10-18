@@ -7,6 +7,13 @@
 
 ---
 
+> [!NOTE]
+> This guide covers the reproduction of the **original paper experiment** using two **Adafruit Feather M0 LoRa** boards.  
+> For the new **heterogeneous multi-platform testbed** (interoperating Adafruit Feather M0 SAMD21 + SX1276 with Waveshare ESP32-S3 + Semtech LR1121 on native ESP-IDF), please consult the dedicated companion guide:  
+> **👉 [experiment_2.md - Heterogeneous Testbed Reproduction Guide](file:///d:/Programmazione/workspace_muON_refactoring/experiment_2.md)**.
+
+---
+
 ## 1. System Topology & Architecture
 
 This guide provides step-by-step instructions to physically assemble, compile, configure, and execute the end-to-end DTN experiment described in the paper. The network consists of three DTN endpoints spanning two physical convergence layers (**LoRaCL** and **UARTCL-COBS**):
