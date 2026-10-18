@@ -155,14 +155,14 @@ To inspect ION activity live while bundles are being transferred:
 tail -f ion.log
 ```
 
-### Watch Characters Legend:
-- `a`: **Bundle Acquired** — bundle successfully received and validated by induct `uartcobscli`.
-- `d`: **Bundle Delivered** — bundle delivered to local endpoint (e.g. `ipn:3.1` sink).
-- `b`: **Bundle Queued** — bundle enqueued for transmission on an outduct.
-- `c`: **Bundle Transmitted** — bundle successfully transmitted over outduct.
-- `e`: **Bundle Expired** — bundle discarded because its expiration time was reached.
-- `y`: **Bundle Refused** — bundle rejected by admission control.
-- `z`: **Bundle Discarded** — bundle discarded due to storage or malformation.
+### Official ION Watch Characters Legend (RFC / ION pod5):
+- `y`: **Bundle Accepted Upon Arrival** (`WATCH_y`) — bundle successfully received, CRC verified, CBOR parsed, and catalogued in SDR.
+- `z`: **Bundle Queued for Local Delivery** (`WATCH_z`) — destination EID matches a local endpoint on Node 3 (e.g. `ipn:3.1`) and is queued for local application consumption (`bpsink`).
+- `a`: **Bundle Queued for Forwarding** (`WATCH_a`) — bundle is not terminal on this node and is handed over to the forwarder (`ipnfw`).
+- `b`: **Bundle Queued for Transmission** (`WATCH_b`) — bundle is placed into an outduct transmission queue (e.g. TCPCL towards IPNSIG).
+- `c`: **Bundle Transmitted** (`WATCH_c`) — bundle popped from outduct queue and sent over the wire/link.
+- `~`: **Bundle Abandoned / Discarded** (`WATCH_abandon`) — bundle cannot be forwarded (e.g. no route or transmission aborted).
+- `!`: **Bundle Destroyed Due to TTL Expiration** (`WATCH_expire`) — bundle lifetime expired.
 
 ---
 

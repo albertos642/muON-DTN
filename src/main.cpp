@@ -435,6 +435,18 @@ static void AppTask(void *pvParameters) {
                 ev.priority = 100;
                 ev.payload.u32[0] = 1;
                 ggg::system::SystemBus::getInstance().publish(ev);
+            } else if (c == 'I' || c == 'i') {
+                MUON_LOGLN(F("[Serial Cmd] 'I' received: Sampling BME280 & sending to IPNSIG (ipn:268484800.6)!"));
+#if defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
+                g_bmePlugin.setDestination(268484800, 6);
+                g_bmePlugin.readAndSend();
+#endif
+            } else if (c == 'L' || c == 'l') {
+                MUON_LOGLN(F("[Serial Cmd] 'L' received: Sampling BME280 & sending to Local PC (ipn:3.1)!"));
+#if defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
+                g_bmePlugin.setDestination(3, 1);
+                g_bmePlugin.readAndSend();
+#endif
             } else if (c == 'C' || c == 'c') {
                 MUON_LOGLN(F("[Serial Cmd] 'C' received: Clearing storage pool!"));
                 g_storage.clear();
@@ -450,7 +462,7 @@ static void AppTask(void *pvParameters) {
             if (uptimeSec % 5 == 0) {
                 MUON_LOG(F("[Node A] Uptime: "));
                 MUON_LOG(uptimeSec);
-                MUON_LOGLN(F("s | EID ipn:1.1 | Press Button on Pin 5 or send 'T' to sample & send bundle"));
+                MUON_LOGLN(F("s | EID ipn:1.1 | Commands: 'T'=Sample, 'I'=Send IPNSIG, 'L'=Send Local, 'S'=Status"));
             }
 #endif
         }
@@ -615,10 +627,11 @@ void setup() {
 
     // 2. Initialise Network Routing and BPA
 #if defined(CONFIG_MUON_NODE_ROLE_A)
-    // Node A (1.1): all traffic for Node 2 or Node 3 routes via LoRaCL
+    // Node A (1.1): all traffic for Node 2, Node 3, or IPNSIG (268484800) routes via LoRaCL
     g_router.setLocalEndpoint(muon::bpa::IpnEndpointId{1, 1});
     g_router.addRoute(2, CONFIG_MUON_LORA_LINK_ID);
     g_router.addRoute(3, CONFIG_MUON_LORA_LINK_ID);
+    g_router.addRoute(268484800, CONFIG_MUON_LORA_LINK_ID);
     g_router.setDefaultRoute(CONFIG_MUON_LORA_LINK_ID);
 #else
     // Node B (2.1): traffic for Node 1 routes via LoRaCL; traffic for Node 3 (PC) routes via UARTCL

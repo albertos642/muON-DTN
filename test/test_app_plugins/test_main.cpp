@@ -285,7 +285,7 @@ void test_bme280_plugin_trigger_and_transmission() {
     StaticRoutingEngine router;
     BundleAgent bpa(&storage, &timeProv, &router);
 
-    Bme280Plugin sensor(&driver, &bpa, 0x76, 0x0100, 1, 2, 1, 1, 3600);
+    Bme280Plugin sensor(&driver, &bpa, 0x76, 0x0100, 1, 2, 1, 1, 3600, "{\"T\":{T},\"H\":{H},\"P\":{P}}");
     TEST_ASSERT_TRUE(sensor.begin());
     TEST_ASSERT_TRUE(sensor.isInitialized());
 

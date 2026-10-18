@@ -192,6 +192,16 @@ public:
     bool readAndSend();
 
     /**
+     * @brief Dynamically updates the destination EID (e.g., local Node C ipn:3.1 or IPNSIG ipn:268484800.6).
+     */
+    void setDestination(uint32_t node, uint32_t service) {
+        _destNode = node;
+        _destService = service;
+    }
+    uint32_t getDestNode() const { return _destNode; }
+    uint32_t getDestService() const { return _destService; }
+
+    /**
      * @brief Sets the format template string for the generated payload.
      * Supported placeholders: {T} (Temp), {H} (Humidity), {P} (Pressure).
      */

@@ -419,43 +419,69 @@ The gateway script automatically initializes:
 
 ## 7. Step-by-Step Testbed Execution
 
-### 7.1 Test 1: Forward Telemetry Flow (Node A $\to$ Node B $\to$ PC IONe)
-1. On the Linux PC (Node C), open a terminal and launch the DTN telemetry sink on endpoint `ipn:3.1`:
+### 7.1 Test 1: Forward Telemetry Flow
+
+The forward telemetry flow can be tested in two distinct modes: **Local PC Sink** ($A \to B \to C$) and **Global IPNSIG Pilot Network** ($A \to B \to C \to \text{IPNSIG}$).
+
+#### Understanding IONe Watch Indicators (`w 1`)
+A common source of confusion during testing is the interpretation of ION's watch characters. According to official ION specifications (`bprc.pod`):
+- **`'y'` (`WATCH_y`)**: **Bundle Accepted Upon Arrival** — The bundle arrived via induct (`uartcobscli`), passed COBS deframing and CRC-16 CCITT validation, was successfully parsed as BPv7 CBOR, and was catalogued in SDR storage. **The bundle is 100% valid and accepted.**
+- **`'z'` (`WATCH_z`)**: **Bundle Queued for Local Delivery** — The bundle's destination EID matches an endpoint hosted locally on Node 3 (e.g. `ipn:3.1`). The bundle is placed on that endpoint's queue for consumption by a local application (`bpsink`).
+- **`'a'` (`WATCH_a`)**: **Bundle Queued for Forwarding** — The bundle is not destined for this node and is handed over to `ipnfw`.
+- **`'b'` (`WATCH_b`)**: **Bundle Queued for Transmission** — The bundle is enqueued on an outduct (e.g. `tcpclo` towards IPNSIG).
+- **`'c'` (`WATCH_c`)**: **Bundle Transmitted** — The bundle was dequeued from the outduct and transmitted over the link.
+- **`'~'` (`WATCH_abandon`)**: **Bundle Abandoned / Discarded** — Forwarding failed or no route existed.
+- **`'!'` (`WATCH_expire`)**: **Bundle Expired** — Lifetime expired in storage.
+
+> **Key Takeaway**: When ION outputs **`"yz"`**, it indicates that the bundle was **successfully accepted (`'y'`)** and **delivered to the local endpoint `ipn:3.1` (`'z'`)**. It does **NOT** mean "refused and discarded"! If the bundle was intended for IPNSIG, the output `"yz"` proves that the bundle reached Node C successfully, but was addressed to `ipn:3.1` (Node C itself) rather than the remote IPNSIG node (`ipn:268484800.6`), so Node C terminated the bundle locally instead of forwarding it across TCPCL.
+
+---
+
+#### 7.1.1 Mode A: Local Telemetry Flow ($A \to B \to C$, Destination `ipn:3.1`)
+1. On the Linux PC (Node C), launch the DTN telemetry sink on endpoint `ipn:3.1`:
    ```bash
    bpsink ipn:3.1
    ```
-2. Trigger bundle transmission on **Node A**:
-   - Either press the physical pushbutton connected to **Pin 5**.
-   - Or send the ASCII character **`'T'`** over Node A's serial monitor (`COM4` / `/dev/ttyUSB0` at 115200 baud).
-3. **Execution Trace & Verified Results**:
-   - **Node A (Feather M0 SAMD21)**:
-     ```text
-     [Serial Cmd] 'T' received: Remote trigger -> Sampling BME280 & creating bundle!
-     [BME280] Sampled sensor: T=26.27 C, H=48.66 %, P=1016.07 hPa
-     [BME280] Generated ADU (33 bytes): {"T":26.27,"H":48.66,"P":1016.07}
-     [BPA] sendLocalData: Dest=ipn:3.1, PayloadLen=33 B, Priority=1, Lifetime=3600s
-     [BPA] Bundle stored (Handle: 10496, Size: 75 B). Custody registered (Active: 1)
-     [LoRaCL] Sending segment 1/1 (Payload: 75 B, Wire: 78 B, ToA: 226 ms)...
-     [LoRaCL] Received BDL_XFER_ACK for Session 7 -> Publishing TX_SUCCESS.
-     [BPA] TX_SUCCESS confirmed for Handle 10496. Releasing custody.
-     ```
-   - **Node B (ESP32-S3 + LR1121 Gateway)**:
-     ```text
-     [LoRaCL] RX packet: len=78 B, RSSI=-29 dBm, SNR=13 dB
-     [LoRaCL] Sending BDL_XFER_ACK for Session 7...
-     [LoRaCL] Bundle completely reassembled (Handle: 512). Publishing MUON_EVT_RX_READY.
-     [BPA] Ingress bundle: Dest=ipn:3.1, Src=ipn:1.1, PayloadLen=33 B
-     [BPA] Harmonizing IoT timestamp for Handle 512 (Old TS: 25885 -> New TS: 845649565)
-     [BPA] Forwarding Bundle Handle 769 -> Publishing MUON_EVT_ROUTE_REQ
-     [CLM] Dispatching bundle 769 to Adapter Link ID 1 (UARTCL)...
-     [UARTCL] Transmitting bundle Handle 769 (79 B) via COBS framing...
-     [UARTCL] Bundle 769 sent over serial link. Publishing MUON_EVT_TX_SUCCESS.
-     ```
-   - **Linux PC Node C (`bpsink ipn:3.1`)**:
-     Receives and prints the harmonized RFC 9171 telemetry bundle:
+2. On **Node A**, send the serial command **`'L'`** (or **`'T'`** if `CONFIG_MUON_BME280_DEST_NODE=3`):
+   - Node A samples the BME280 sensor, formats JSON telemetry, and sends to `ipn:3.1`.
+   - Node B receives via LoRa, harmonizes the timestamp, and forwards across UARTCL-COBS.
+   - Node C's ION outputs watch characters **`"yz"`** (Accepted `'y'`, Local Delivery `'z'`).
+   - `bpsink ipn:3.1` prints:
      ```json
      {"T":26.27,"H":48.66,"P":1016.07}
      ```
+
+---
+
+#### 7.1.2 Mode B: Global IPNSIG Forwarding Flow ($A \to B \to C \to \text{IPNSIG}$, Destination `ipn:268484800.6`)
+1. Ensure the IONe Gateway on Node C is connected to the IPNSIG pilot network via TCPCL:
+   ```text
+   [i] tcpcli is running [0.0.0.0:4556].
+   [i] Connected to TCP socket: 158.174.147.110:4557
+   ```
+   And verify `node_gateway.ipnrc` contains the egress plan:
+   ```text
+   a plan 268484800 tcp/158.174.147.110:4557
+   ```
+2. On **Node A**, send the serial command **`'I'`** (or press the button if configured in `.config`):
+   ```text
+   [Serial Cmd] 'I' received: Sampling BME280 & sending to IPNSIG (ipn:268484800.6)!
+   [BME280] Sampled sensor: T=26.27 C, H=48.66 %, P=1016.07 hPa
+   [BPA] sendLocalData: Dest=ipn:268484800.6, PayloadLen=33 B, Priority=1, Lifetime=3600s
+   [LoRaCL] Sending segment 1/1 over LoRa...
+   ```
+3. **Execution Trace across the Chain**:
+   - **Node B (ESP32-S3 Gateway)**: Ingests bundle over LoRa, harmonizes timestamp, matches route for node `268484800` (or default route `1`), and streams COBS frame over UARTCL to Node C.
+   - **Node C (IONe Gateway)**: Ingests frame via `uartcobscli`. Because the destination is node `268484800` (not local node 3), IONe forwards the bundle across the TCPCL link to IPNSIG.
+   - **ION Watch Output**:
+     ```text
+     yabc
+     ```
+     - `'y'`: Bundle accepted upon arrival from Node B.
+     - `'a'`: Bundle queued for forwarding by `ipnfw`.
+     - `'b'`: Bundle queued for transmission on TCPCL outduct.
+     - `'c'`: Bundle transmitted over TCP to the IPNSIG remote node (`158.174.147.110:4557`).
+   - **IPNSIG Pilot Network**: The telemetry appears live on the IPNSIG Bulletin Board as shown in Section VI.B of `muON_paper.pdf`!
 
 ---
 

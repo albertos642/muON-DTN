@@ -255,7 +255,10 @@ extern "C" void app_main(void) {
     s_routingEngine.addRoute(1, 0);
     // Route ipn:3.* (Linux PC IONe Gateway)    -> Link 1 (UARTCL-COBS)
     s_routingEngine.addRoute(3, 1);
-    s_routingEngine.setDefaultRoute(0);
+    // Route ipn:268484800.* (IPNSIG Pilot Network) -> Link 1 (UARTCL-COBS)
+    s_routingEngine.addRoute(268484800, 1);
+    // Node B is a leaf DTN gateway: all non-local routes default to Link 1 (UARTCL-COBS to Node C backhaul)
+    s_routingEngine.setDefaultRoute(1);
 
     // 4. Initialize Convergence Layer Manager (CLM)
     bus.subscribe(&s_clm);

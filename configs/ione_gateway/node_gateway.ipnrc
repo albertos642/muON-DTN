@@ -8,3 +8,7 @@ a plan 2 uartcobs//dev/ttyUSB0:115200
 
 # Static exit for Node 1 (muON Node A): forwarded via Node 2 gateway
 a exit 1 1 ipn:2.0
+
+# Egress plan for IPNSIG Pilot Network Node 268484800 (forwarded via TCPCL backhaul)
+# Note: Uncomment and adjust IP:Port when forwarding telemetry bundles to IPNSIG
+# a plan 268484800 tcp/158.174.147.110:4557

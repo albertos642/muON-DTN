@@ -18,5 +18,5 @@ a outduct uartcobs /dev/ttyUSB0:115200 'uartcobsclo /dev/ttyUSB0:115200'
 
 s
 
-# Enable BP activity watching (watch characters: a=acquired, d=delivered, e=expired, z=discarded, y=refused)
+# Enable BP activity watching (official ION characters: y=accepted upon arrival, z=delivered to local app, a=queued for forwarding, b=queued for tx, c=tx done, ~=discarded, !=expired)
 w 1
