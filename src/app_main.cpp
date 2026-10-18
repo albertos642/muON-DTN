@@ -31,14 +31,59 @@
 #include <muon/uartcobs/UartCobsConvergenceLayer.h>
 #include <muon/uartcobs/EspUartStream.h>
 #include <muon/uartcobs/EspUsbSerialJtagStream.h>
+#include <muon/common/Logger.h>
+#include <stdio.h>
 
 static const char* TAG = "muON-ESP32S3";
 
-// Time provider for ESP-IDF using esp_timer
+static void espLogStr(const char* s) {
+    if (s) {
+        fputs(s, stdout);
+        fflush(stdout);
+    }
+}
+static void espLogLn(const char* s) {
+    if (s) {
+        fputs(s, stdout);
+        fputc('\n', stdout);
+    } else {
+        fputc('\n', stdout);
+    }
+    fflush(stdout);
+}
+static void espLogU32(uint32_t val) {
+    printf("%lu", (unsigned long)val);
+    fflush(stdout);
+}
+static void espLogI32(int32_t val) {
+    printf("%ld", (long)val);
+    fflush(stdout);
+}
+static void espLogFloat(float val, uint8_t decimals) {
+    printf("%.*f", (int)decimals, (double)val);
+    fflush(stdout);
+}
+
+// Time provider for ESP-IDF using esp_timer + DTN epoch sync offset
 class EspTimeProvider : public muon::bpa::ITimeProvider {
+private:
+    uint32_t _offsetSec = 0;
+    bool _authoritative = false;
 public:
+    void setDtnTime(uint32_t dtnEpochSeconds) {
+        uint32_t uptimeSec = static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
+        _offsetSec = dtnEpochSeconds - uptimeSec;
+        _authoritative = true;
+        ESP_LOGI(TAG, "DTN Time synchronized: %lu s (offset=%lu s)", (unsigned long)dtnEpochSeconds, (unsigned long)_offsetSec);
+    }
+
     uint32_t getDtnTimestamp() const override {
-        return static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
+        uint32_t uptimeSec = static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
+        return uptimeSec + _offsetSec;
+    }
+
+    bool isAuthoritative() const override {
+        return _authoritative;
     }
 };
 
@@ -108,6 +153,13 @@ static muon::uartcobs::UartCobsConvergenceLayer s_uartCobsCl(
 static TaskHandle_t s_systemBusTaskHandle = nullptr;
 static TaskHandle_t s_clmTickTaskHandle = nullptr;
 
+static volatile bool s_lr1121IrqTriggered = false;
+
+static void IRAM_ATTR lr1121IsrHandler(void* arg) {
+    (void)arg;
+    s_lr1121IrqTriggered = true;
+}
+
 // Core 0: SystemBus Event Dispatcher Task
 static void systemBusTask(void* pvParameters) {
     ESP_LOGI(TAG, "SystemBusTask running on Core %d", xPortGetCoreID());
@@ -121,11 +173,22 @@ static void clmTickTask(void* pvParameters) {
     TickType_t xLastWakeTime = xTaskGetTickCount();
     const TickType_t xFrequency = pdMS_TO_TICKS(10); // 10 ms tick base
     uint16_t secondCounter = 0;
+    uint32_t tickCounter = 0;
 
     while (true) {
-        // Poll LR1121 IRQ pin (GPIO 38)
-        if (gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)) == 1) {
+        tickCounter++;
+
+        // Service LR1121 IRQ if edge ISR fired or pin is currently logic HIGH
+        if (s_lr1121IrqTriggered || gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)) == 1) {
+            s_lr1121IrqTriggered = false;
             s_lr1121Modem.handleInterrupt();
+        }
+
+        // Periodic diagnostic heartbeat (every 5 seconds)
+        if (tickCounter % 500 == 0) {
+            ESP_LOGI(TAG, "[ModemHeartbeat] GPIO38=%d, RX_Active=%d",
+                     gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)),
+                     s_lr1121Modem.isRxInProgress() ? 1 : 0);
         }
 
         // Step physical network adapters (Duty cycle bucket, retransmission, ack timers)
@@ -146,6 +209,9 @@ static void clmTickTask(void* pvParameters) {
 }
 
 extern "C" void app_main(void) {
+    // Connect zero-malloc diagnostic logger sinks
+    muon::log::Logger::setSinks(espLogStr, espLogLn, espLogU32, espLogI32, espLogFloat);
+
     ESP_LOGI(TAG, "==================================================");
     ESP_LOGI(TAG, "    muON-DTN Dual-Core Stack for ESP32-S3-LR1121   ");
     ESP_LOGI(TAG, "==================================================");
@@ -194,6 +260,10 @@ extern "C" void app_main(void) {
     if (s_loraCl.begin()) {
         s_clm.registerAdapter(&s_loraCl);
         ESP_LOGI(TAG, "LoRaCL (LR1121 @ 868MHz) registered on Link 0");
+
+        // Install GPIO edge ISR for LR1121 DIO9 (GPIO 38)
+        gpio_install_isr_service(0);
+        gpio_isr_handler_add(static_cast<gpio_num_t>(s_lr1121Pins.irqPin), lr1121IsrHandler, nullptr);
     } else {
         ESP_LOGE(TAG, "Failed to initialize LR1121 LoRa Convergence Layer!");
     }
@@ -201,6 +271,9 @@ extern "C" void app_main(void) {
     // 6. Initialize UARTCL-COBS Gateway Stream (Link 1)
     s_uartCobsCl.setTimeProvider([]() -> uint32_t {
         return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+    });
+    s_uartCobsCl.setTimeSyncCallback([](uint32_t dtnEpochSeconds) {
+        s_timeProvider.setDtnTime(dtnEpochSeconds);
     });
 
     size_t rxBufSize = 2048;

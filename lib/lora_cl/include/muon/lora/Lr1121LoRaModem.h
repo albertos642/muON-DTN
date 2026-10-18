@@ -68,6 +68,7 @@ private:
     bool readBuffer(uint8_t offset, uint8_t* data, size_t length);
 
     void resetHardware();
+    void wakeup();
     void configureTcxo();
     void configureRfSwitch();
     void setStandby(uint8_t mode = 0x01); // 0x01 = XOSC 32MHz
@@ -86,6 +87,8 @@ public:
     uint32_t getTimeOnAirMs(size_t packetLength) const override;
     float getRSSI() const override { return _cachedRssi; }
     float getSNR() const override { return _cachedSnr; }
+    bool isRxInProgress() const { return _currentAction == Action::RX_IN_PROGRESS; }
+    void logDiagnostics();
 };
 
 } // namespace lora

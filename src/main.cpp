@@ -419,17 +419,41 @@ static void ClmTickTask(void *pvParameters) {
 static void AppTask(void *pvParameters) {
     (void)pvParameters;
     uint32_t uptimeSec = 0;
+    uint32_t tick50ms = 0;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        uptimeSec++;
+        vTaskDelay(pdMS_TO_TICKS(50));
+        tick50ms++;
 
-#if defined(CONFIG_MUON_NODE_ROLE_A)
-        if (uptimeSec % 5 == 0) {
-            MUON_LOG(F("[Node A] Uptime: "));
-            MUON_LOG(uptimeSec);
-            MUON_LOGLN(F("s | EID ipn:1.1 | Press Button on Pin 5 to sample & send bundle"));
+        // Process incoming serial commands for automated testbed debugging
+        while (Serial.available() > 0) {
+            int c = Serial.read();
+            if (c == 'T' || c == 't') {
+                MUON_LOGLN(F("[Serial Cmd] 'T' received: Remote trigger -> Sampling BME280 & creating bundle!"));
+                ggg::system::SystemEvent ev = {};
+                ev.type = ggg::system::GGG_EVT_APP_TRIGGER;
+                ev.source = 0x01;
+                ev.priority = 100;
+                ev.payload.u32[0] = 1;
+                ggg::system::SystemBus::getInstance().publish(ev);
+            } else if (c == 'C' || c == 'c') {
+                MUON_LOGLN(F("[Serial Cmd] 'C' received: Clearing storage pool!"));
+                g_storage.clear();
+            } else if (c == 'S' || c == 's') {
+                MUON_LOG(F("[Serial Cmd] Storage status: Committed records = "));
+                MUON_LOGLN(g_storage.getCommittedCount());
+            }
         }
+
+        if (tick50ms % 20 == 0) {
+            uptimeSec++;
+#if defined(CONFIG_MUON_NODE_ROLE_A)
+            if (uptimeSec % 5 == 0) {
+                MUON_LOG(F("[Node A] Uptime: "));
+                MUON_LOG(uptimeSec);
+                MUON_LOGLN(F("s | EID ipn:1.1 | Press Button on Pin 5 or send 'T' to sample & send bundle"));
+            }
 #endif
+        }
     }
 }
 

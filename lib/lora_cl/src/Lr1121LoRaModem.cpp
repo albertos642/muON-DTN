@@ -55,12 +55,21 @@ void Lr1121LoRaModem::waitOnBusy() {
 bool Lr1121LoRaModem::sendCommand(const uint8_t* cmd, size_t cmdLen) {
     waitOnBusy();
     gpio_set_level(static_cast<gpio_num_t>(_pins.csPin), 0);
+    uint8_t rxBuf[16] = {0};
     spi_transaction_t t = {};
     t.length = cmdLen * 8;
     t.tx_buffer = cmd;
+    t.rx_buffer = rxBuf;
     esp_err_t err = spi_device_transmit(_spiHandle, &t);
     gpio_set_level(static_cast<gpio_num_t>(_pins.csPin), 1);
     waitOnBusy();
+    if (err == ESP_OK && cmdLen >= 2) {
+        uint8_t cmdStat = (rxBuf[0] & 0x0E) >> 1; // 0=FAIL, 1=PERR, 2=OK, 3=DAT
+        if (cmdStat == 0 || cmdStat == 1) {
+            ESP_LOGE(TAG, "Command 0x%02X%02X failed! Stat1=0x%02X (Status: %s)",
+                     cmd[0], cmd[1], rxBuf[0], cmdStat == 0 ? "CMD_FAIL" : "CMD_PERR");
+        }
+    }
     return (err == ESP_OK);
 }
 
@@ -147,6 +156,8 @@ bool Lr1121LoRaModem::readBuffer(uint8_t offset, uint8_t* data, size_t length) {
 
     if (err == ESP_OK) {
         memcpy(data, rxRaw + 1, length);
+        ESP_LOGI(TAG, "readBuffer: offset=%u, len=%u, bytes=[0x%02X, 0x%02X, 0x%02X, 0x%02X]",
+                 offset, static_cast<unsigned>(length), data[0], length > 1 ? data[1] : 0, length > 2 ? data[2] : 0, length > 3 ? data[3] : 0);
         return true;
     }
     return false;
@@ -160,6 +171,15 @@ void Lr1121LoRaModem::resetHardware() {
     waitOnBusy();
 }
 
+void Lr1121LoRaModem::wakeup() {
+    // Pulse NSS low to wake up LR1121 from sleep mode
+    gpio_set_level(static_cast<gpio_num_t>(_pins.csPin), 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    gpio_set_level(static_cast<gpio_num_t>(_pins.csPin), 1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    waitOnBusy();
+}
+
 void Lr1121LoRaModem::configureTcxo() {
     // Opcode 0x0117: SetTcxoMode(3.0V = 0x06, timeout ~9.15ms = 300 ticks = 0x00, 0x01, 0x2C)
     // Waveshare ESP32-S3-LR1121-HF schematic uses 3.0V reference for Y2 TCXO on VTCXO (pin 3)
@@ -169,14 +189,15 @@ void Lr1121LoRaModem::configureTcxo() {
 
 void Lr1121LoRaModem::configureRfSwitch() {
     // Opcode 0x0112: SetDioAsRfSwitch
-    // Waveshare ESP32-S3-LR1121-HF official driver configuration (smtc_shield_lr11xx_common_rf_switch_cfg):
-    //   DIO5 = RFSW0_V1, DIO6 = RFSW0_V2
+    // Official Semtech/Waveshare driver for LR1121-HF (lr1121_common.c):
     //   enable  = LR11XX_SYSTEM_RFSW0_HIGH | LR11XX_SYSTEM_RFSW1_HIGH (0x03)
     //   standby = 0x00
-    //   rx      = LR11XX_SYSTEM_RFSW0_HIGH (0x01) -> DIO5 HIGH, DIO6 LOW (RFC to RF1 RX path)
-    //   tx      = LR11XX_SYSTEM_RFSW1_HIGH (0x02) -> DIO5 LOW, DIO6 HIGH (RFC to RF2 TX path)
-    //   tx_hp   = LR11XX_SYSTEM_RFSW1_HIGH (0x02)
-    //   tx_hf   = LR11XX_SYSTEM_RFSW1_HIGH (0x02)
+    //   rx      = LR11XX_SYSTEM_RFSW0_HIGH (0x01) -> DIO5 HIGH, DIO6 LOW (RX Path: LNA)
+    //   tx      = LR11XX_SYSTEM_RFSW1_HIGH (0x02) -> DIO5 LOW, DIO6 HIGH (TX Path: HP PA)
+    //   tx_hp   = LR11XX_SYSTEM_RFSW1_HIGH (0x02) -> DIO5 LOW, DIO6 HIGH (TX Path: HP PA)
+    //   tx_hf   = LR11XX_SYSTEM_RFSW1_HIGH (0x02) -> DIO5 LOW, DIO6 HIGH (TX Path: HP PA)
+    //   gnss    = 0x00
+    //   wifi    = 0x00
     uint8_t cmd[10] = {
         0x01, 0x12,
         0x03,       // Enable RF switch control on DIO5 (bit 0) and DIO6 (bit 1)
@@ -247,11 +268,11 @@ bool Lr1121LoRaModem::begin(const LoRaConfig& config, IModemCallback* callback) 
         return false;
     }
 
-    // 3. Hardware Reset Sequence
+    // 3. Hardware Reset Sequence & Wakeup
     resetHardware();
+    wakeup();
 
-    // 4. Set Standby RC
-    setStandby(0x00);
+    // 4. Standby RC is active by default after wakeup
 
     // Read and verify chip version (Opcode 0x0101)
     uint8_t getVer[2] = {0x01, 0x01};
@@ -305,12 +326,12 @@ bool Lr1121LoRaModem::begin(const LoRaConfig& config, IModemCallback* callback) 
         ESP_LOGI(TAG, "LR1121 PLL, TCXO, and Image calibration verified successfully (No Errors).");
     }
 
-    // 12. Set Fallback Mode to Standby XOSC (Opcode 0x0213, param 0x01)
+    // 12. Set Fallback Mode to Standby RC (Opcode 0x0213, param 0x01 = LR11XX_RADIO_FALLBACK_STDBY_RC)
     uint8_t fallback[3] = {0x02, 0x13, 0x01};
     sendCommand(fallback, 3);
 
-    // 13. Set Packet Type to LoRa (Opcode 0x020E, param 0x01)
-    uint8_t setPktType[3] = {0x02, 0x0E, 0x01};
+    // 13. Set Packet Type to LoRa (Opcode 0x020E, param 0x02 = LR11XX_RADIO_PKT_TYPE_LORA)
+    uint8_t setPktType[3] = {0x02, 0x0E, 0x02};
     sendCommand(setPktType, 3);
 
     // 14. Set RF Frequency (Opcode 0x020B)
@@ -324,6 +345,23 @@ bool Lr1121LoRaModem::begin(const LoRaConfig& config, IModemCallback* callback) 
     };
     sendCommand(setFreq, 6);
 
+    // 14b. Set RSSI Calibration for 868MHz band (600MHz - 2GHz) (Opcode 0x0229)
+    // Matches smtc_shield_lr11xx_common_rssi_calibration_table_from_600mhz_to_2ghz in official driver
+    uint8_t setRssiCal[13] = {
+        0x02, 0x29,
+        0x22, // g5=2, g4=2
+        0x32, // g7=3, g6=2
+        0x43, // g9=4, g8=3
+        0x45, // g11=4, g10=5
+        0x64, // g13=6, g12=4
+        0x55, // g13hp2=5, g13hp1=5
+        0x66, // g13hp4=6, g13hp3=6
+        0x76, // g13hp6=7, g13hp5=6
+        0x06, // g13hp7=6
+        0x00, 0x00 // gain_offset = 0
+    };
+    sendCommand(setRssiCal, 13);
+
     // 15. Configure PA (Opcode 0x0215) and Output Power (Opcode 0x0211)
     // Sub-GHz HF: PA Selection (0x01 = HP PA), regPaSupply 0x01 (VBAT), Duty cycle 0x04, hpMax 0x07
     uint8_t setPa[6] = {0x02, 0x15, 0x01, 0x01, 0x04, 0x07};
@@ -336,7 +374,7 @@ bool Lr1121LoRaModem::begin(const LoRaConfig& config, IModemCallback* callback) 
     };
     sendCommand(setTxParams, 4);
 
-    // 12. Configure LoRa Modulation Parameters (Opcode 0x020F: SF, BW, CR, LDRO)
+    // 16. Configure LoRa Modulation Parameters (Opcode 0x020F: SF, BW, CR, LDRO)
     uint8_t bwParam = 0x05; // Default 250 kHz
     if (_config.bandwidthKHz <= 62.5f) bwParam = 0x03;
     else if (_config.bandwidthKHz <= 125.0f) bwParam = 0x04;
@@ -355,25 +393,41 @@ bool Lr1121LoRaModem::begin(const LoRaConfig& config, IModemCallback* callback) 
     };
     sendCommand(setModParams, 6);
 
-    // 13. Set LoRa Sync Word (Opcode 0x022B: 0x12, and Opcode 0x0208: 0x00 for private network compatibility)
-    uint8_t syncWord = static_cast<uint8_t>(_config.syncWord > 0 ? _config.syncWord : 0x12);
-    uint8_t setSyncWord[3] = {0x02, 0x2B, syncWord};
-    sendCommand(setSyncWord, 3);
-    uint8_t setPubNet[3] = {0x02, 0x08, 0x00}; // 0x00 = Private Network
-    sendCommand(setPubNet, 3);
+    // 17. Configure Default LoRa Packet Parameters (Opcode 0x0210)
+    // Preamble 8, Explicit Header (0x00), Max Length 255, CRC Off (0x00, explicit header indicates CRC), Standard IQ (0x00)
+    uint8_t setPktParamsInit[8] = {
+        0x02, 0x10,
+        0x00, static_cast<uint8_t>(_config.preambleLength > 0 ? _config.preambleLength : 8),
+        0x00, // Explicit header
+        0xFF, // Max payload 255
+        0x00, // CRC off (explicit header carried)
+        0x00  // Standard IQ
+    };
+    sendCommand(setPktParamsInit, 8);
+
+    // 18. Set LoRa Sync Word
+    // Essential for LR1121: Opcode 0x022B (SetLoRaSyncWord) with 0x12 (Private) or 0x34 (Public)
+    uint8_t syncVal = static_cast<uint8_t>(_config.syncWord > 0 ? _config.syncWord : 0x12);
+    uint8_t setSyncWordVal[3] = {0x02, 0x2B, syncVal};
+    sendCommand(setSyncWordVal, 3);
+
+    // Also send legacy Opcode 0x0208 (SetLoRaPublicNetwork) for compatibility
+    uint8_t netType = (_config.syncWord == 0x34) ? 0x01 : 0x00;
+    uint8_t setSyncWordNet[3] = {0x02, 0x08, netType};
+    sendCommand(setSyncWordNet, 3);
 
     // Enable Rx Boosted mode for high sensitivity (Opcode 0x0227)
     uint8_t setRxBoosted[3] = {0x02, 0x27, 0x01};
     sendCommand(setRxBoosted, 3);
 
-    // 14. Configure IRQ on DIO9 (GPIO 38) (Opcode 0x0113)
-    // IRQ Mask: Bit 2 = TxDone (0x04), Bit 3 = RxDone (0x08), Bit 4 = PreambleDet (0x10), Bit 5 = SyncValid (0x20),
+    // 19. Configure IRQ on DIO9 (GPIO 38) (Opcode 0x0113)
+    // IRQ Mask: Bit 2 = TxDone (0x04), Bit 3 = RxDone (0x08),
     //           Bit 6 = HeaderErr (0x40), Bit 7 = CrcErr (0x80), Bit 10 = Timeout (0x400)
-    // Total mask for DIO9 (irq1): 0x000004FC
+    // Total mask for DIO9 (irq1): 0x000004CC
     uint8_t setIrq[10] = {
         0x01, 0x13,
-        0x00, 0x00, 0x04, 0xFC, // Route all RF reception/transmission flags to DIO9
-        0x00, 0x00, 0x00, 0x00  // Route to DIO11 = 0
+        0x00, 0x00, 0x04, 0xCC, // Route reception & completion flags to DIO9 (irq1)
+        0x00, 0x00, 0x00, 0x00  // No irq2
     };
     sendCommand(setIrq, 10);
 
@@ -381,17 +435,18 @@ bool Lr1121LoRaModem::begin(const LoRaConfig& config, IModemCallback* callback) 
     uint8_t clrIrq[6] = {0x01, 0x14, 0xFF, 0xFF, 0xFF, 0xFF};
     sendCommand(clrIrq, 6);
 
-    // Configure GPIO 38 as input with pulldown (level polled deterministically in clmTickTask)
+    // Configure GPIO 38 as input with pullup (as specified in Waveshare driver DEV_GPIO_INT)
     gpio_config_t irq_conf = {};
-    irq_conf.intr_type = GPIO_INTR_DISABLE;
+    irq_conf.intr_type = GPIO_INTR_POSEDGE;
     irq_conf.mode = GPIO_MODE_INPUT;
     irq_conf.pin_bit_mask = (1ULL << _pins.irqPin);
-    irq_conf.pull_down_en = GPIO_PULLDOWN_ENABLE;
+    irq_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    irq_conf.pull_up_en = GPIO_PULLUP_ENABLE;
     gpio_config(&irq_conf);
 
     _initialized = true;
     ESP_LOGI(TAG, "Semtech LR1121 initialized at %.2f MHz (SF%d, BW%.0f kHz, SyncWord: 0x%02X)",
-             _config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, syncWord);
+             _config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.syncWord);
     return true;
 }
 
@@ -407,10 +462,10 @@ bool Lr1121LoRaModem::transmitAsync(const uint8_t* buffer, size_t length) {
     // 2. Set Packet Params (Opcode 0x0210): Preamble 8, Explicit Header (0x00), Length, CRC On (0x01), Standard IQ (0x00)
     uint8_t setPktParams[8] = {
         0x02, 0x10,
-        0x00, 0x08, // Preamble length = 8
+        0x00, static_cast<uint8_t>(_config.preambleLength > 0 ? _config.preambleLength : 8),
         0x00,       // Explicit header
         static_cast<uint8_t>(length),
-        0x01,       // CRC enabled
+        0x01,       // CRC enabled for transmission
         0x00        // Invert IQ disabled
     };
     sendCommand(setPktParams, 8);
@@ -430,25 +485,40 @@ void Lr1121LoRaModem::startReceive() {
     if (!_initialized) return;
     forceStandby();
 
-    // 1. Set Packet Params (Opcode 0x0210): Max payload 255, Explicit Header
+    // 1. Set Packet Params (Opcode 0x0210): Max payload 255, Explicit Header, CRC Off, Standard IQ
+    // In LoRa explicit header mode, the incoming header carries the CRC present flag.
+    // Official Waveshare driver sets LR11XX_RADIO_LORA_CRC_OFF (0x00) for RX.
     uint8_t setPktParams[8] = {
         0x02, 0x10,
-        0x00, 0x08, // Preamble 8
+        0x00, static_cast<uint8_t>(_config.preambleLength > 0 ? _config.preambleLength : 8),
         0x00,       // Explicit header
         0xFF,       // Max length 255
-        0x01,       // CRC enabled
+        0x00,       // CRC off (explicit header carries CRC flag)
         0x00        // Standard IQ
     };
     sendCommand(setPktParams, 8);
 
-    // 2. Clear IRQs (Opcode 0x0114)
+    // 2. Clear RX buffer pointer (Opcode 0x010B)
+    uint8_t clrRxBuf[2] = {0x01, 0x0B};
+    sendCommand(clrRxBuf, 2);
+
+    // 3. Re-arm IRQ on DIO9 (GPIO 38): TxDone, RxDone, HeaderErr, CrcErr, Timeout (0x000004CC)
+    uint8_t setIrq[10] = {
+        0x01, 0x13,
+        0x00, 0x00, 0x04, 0xCC,
+        0x00, 0x00, 0x00, 0x00
+    };
+    sendCommand(setIrq, 10);
+
+    // 4. Clear all pending IRQs (Opcode 0x0114)
     uint8_t clrIrq[6] = {0x01, 0x14, 0xFF, 0xFF, 0xFF, 0xFF};
     sendCommand(clrIrq, 6);
 
-    // 3. Trigger continuous RX (Opcode 0x0209: timeout = 0xFFFFFF for continuous RX)
+    // 5. Trigger continuous RX (Opcode 0x0209: timeout 0xFFFFFF = RX_CONTINUOUS)
     _currentAction = Action::RX_IN_PROGRESS;
     uint8_t setRx[5] = {0x02, 0x09, 0xFF, 0xFF, 0xFF};
     sendCommand(setRx, 5);
+    ESP_LOGI(TAG, "LR1121 listening for LoRa packets (Continuous RX, Timeout=0xFFFFFF)...");
 }
 
 size_t Lr1121LoRaModem::receive(uint8_t* buffer, size_t maxLength) {
@@ -482,14 +552,16 @@ void Lr1121LoRaModem::handleInterrupt() {
                    (static_cast<uint32_t>(rxStatus[4]) << 8)  |
                    static_cast<uint32_t>(rxStatus[5]);
 
+    if (irq == 0) {
+        return;
+    }
+
     // Clear active IRQs (Opcode 0x0114)
     uint8_t clrIrq[6] = {0x01, 0x14, rxStatus[2], rxStatus[3], rxStatus[4], rxStatus[5]};
     sendCommand(clrIrq, 6);
 
-    if (irq != 0) {
-        ESP_LOGI(TAG, "LR1121 IRQ: 0x%08lX (Stat1: 0x%02X, Stat2: 0x%02X)",
-                 static_cast<unsigned long>(irq), rxStatus[0], rxStatus[1]);
-    }
+    ESP_LOGI(TAG, "LR1121 IRQ: 0x%08lX (Stat1: 0x%02X, Stat2: 0x%02X)",
+             static_cast<unsigned long>(irq), rxStatus[0], rxStatus[1]);
 
     // Bit 2: TxDone
     if (irq & (1 << 2)) {
@@ -543,6 +615,13 @@ void Lr1121LoRaModem::handleInterrupt() {
     if (irq & (1 << 4)) {
         ESP_LOGI(TAG, "LoRa Preamble Detected");
     }
+
+    if (irq & (1 << 10)) {
+        ESP_LOGW(TAG, "LoRa Timeout");
+        if (_currentAction == Action::RX_IN_PROGRESS) {
+            startReceive();
+        }
+    }
 }
 
 uint32_t Lr1121LoRaModem::getTimeOnAirMs(size_t packetLength) const {
@@ -560,6 +639,54 @@ uint32_t Lr1121LoRaModem::getTimeOnAirMs(size_t packetLength) const {
 
     float totalToaSec = tPreamble + (payloadSyms * tSymbol);
     return static_cast<uint32_t>(std::ceil(totalToaSec * 1000.0f));
+}
+
+void Lr1121LoRaModem::logDiagnostics() {
+    if (!_initialized) return;
+
+    waitOnBusy();
+    gpio_set_level(static_cast<gpio_num_t>(_pins.csPin), 0);
+    uint8_t txDummy[6] = {0};
+    uint8_t rxStatus[6] = {0};
+    spi_transaction_t t = {};
+    t.length = 48;
+    t.tx_buffer = txDummy;
+    t.rx_buffer = rxStatus;
+    spi_device_transmit(_spiHandle, &t);
+    gpio_set_level(static_cast<gpio_num_t>(_pins.csPin), 1);
+    waitOnBusy();
+
+    uint8_t stat1 = rxStatus[0];
+    uint8_t stat2 = rxStatus[1];
+    uint8_t chipMode = (stat2 & 0x0E) >> 1; // 1=StandbyRC, 2=StandbyXOSC, 3=FS, 4=RX, 5=TX
+    uint32_t irq = (static_cast<uint32_t>(rxStatus[2]) << 24) |
+                   (static_cast<uint32_t>(rxStatus[3]) << 16) |
+                   (static_cast<uint32_t>(rxStatus[4]) << 8)  |
+                   static_cast<uint32_t>(rxStatus[5]);
+
+    // Query Packet Type (Opcode 0x0202)
+    uint8_t getPktType[2] = {0x02, 0x02};
+    uint8_t pktType = 0xFF;
+    readCommand(getPktType, 2, &pktType, 1);
+
+    // Query Instantaneous RSSI (Opcode 0x0205)
+    uint8_t getRssi[2] = {0x02, 0x05};
+    uint8_t rawRssi = 0;
+    readCommand(getRssi, 2, &rawRssi, 1);
+    float instRssi = -static_cast<float>(rawRssi) / 2.0f;
+
+    const char* modeStr = "UNKNOWN";
+    if (chipMode == 0) modeStr = "SLEEP";
+    else if (chipMode == 1) modeStr = "STDBY_RC";
+    else if (chipMode == 2) modeStr = "STDBY_XOSC";
+    else if (chipMode == 3) modeStr = "FS";
+    else if (chipMode == 4) modeStr = "RX";
+    else if (chipMode == 5) modeStr = "TX";
+
+    ESP_LOGI(TAG, "[LR1121 Diag] Mode: %s (%d), PktType: %s (0x%02X), Stat1: 0x%02X, IRQ: 0x%08lX, InstRSSI: %.1f dBm",
+             modeStr, chipMode, (pktType == 2 ? "LoRa" : (pktType == 1 ? "GFSK" : "NONE")),
+             pktType, stat1, static_cast<unsigned long>(irq), instRssi);
+
 }
 
 } // namespace lora
