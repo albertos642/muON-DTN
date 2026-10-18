@@ -185,11 +185,13 @@ static void clmTickTask(void* pvParameters) {
         }
 
         // Periodic diagnostic heartbeat (every 5 seconds)
+#if !defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
         if (tickCounter % 500 == 0) {
             ESP_LOGI(TAG, "[ModemHeartbeat] GPIO38=%d, RX_Active=%d",
                      gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)),
                      s_lr1121Modem.isRxInProgress() ? 1 : 0);
         }
+#endif
 
         // Step physical network adapters (Duty cycle bucket, retransmission, ack timers)
         s_clm.tickAll();
@@ -209,12 +211,17 @@ static void clmTickTask(void* pvParameters) {
 }
 
 extern "C" void app_main(void) {
+#if defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
+    // Immediately mute all ESP-IDF log output to dedicate the serial port exclusively to UARTCL-COBS
+    esp_log_level_set("*", ESP_LOG_NONE);
+#else
     // Connect zero-malloc diagnostic logger sinks
     muon::log::Logger::setSinks(espLogStr, espLogLn, espLogU32, espLogI32, espLogFloat);
 
     ESP_LOGI(TAG, "==================================================");
     ESP_LOGI(TAG, "    muON-DTN Dual-Core Stack for ESP32-S3-LR1121   ");
     ESP_LOGI(TAG, "==================================================");
+#endif
 
     // Initialize NVS flash partition
     esp_err_t ret = nvs_flash_init();

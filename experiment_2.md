@@ -53,7 +53,7 @@ This guide provides end-to-end instructions to physically wire, compile, configu
 3. **RF Front-End Switch `RTC6603SP` (U4)**:  
    The antenna path is switched by an active RF switch controlled by the LR1121's `DIO5` and `DIO6` pins. The driver executes `SetDioRfSwitchConfig` to map Sub-GHz HF (868 MHz) to `DIO6=HIGH, DIO5=LOW` automatically during transmission and reception.
 4. **Zero-Malloc PSRAM Storage Allocation**:  
-   Node B configures `CONFIG_GGG_STORAGE_RAM_IN_PSRAM=y`. At startup, the storage block pool (64 KB to 2 MB) is allocated in the onboard Octal PSRAM via `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)`. Once initialized, no dynamic allocation occurs at runtime, preserving strict Zero-Malloc determinism.
+   Node B configures `CONFIG_GGG_STORAGE_RAM_IN_PSRAM=y`. At startup, the storage block pool (64 KB to 2 MB) is allocated in the onboard 2 MB Quad PSRAM (ESP32-S3FH4R2) via `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)`. Once initialized, no dynamic allocation occurs at runtime, preserving strict Zero-Malloc determinism.
 
 ---
 
@@ -112,12 +112,12 @@ All connections between the ESP32-S3 MCU, the Semtech LR1121 transceiver, the TC
 |  GPIO 41 (RADIO_BUSY)     | <-----------------| BUSY (Handshake)   |
 |  GPIO 38 (RADIO_IRQ)      | <-----------------| DIO9 (IRQ)         |
 +---------------------------+                   |                    |
-|  GPIO 43 (UART0 TX)       | ----+             | VTCXO (Pin 3) -----> TCXO 32 MHz (Y2)
-|  GPIO 44 (UART0 RX)       | <---+             | DIO5 / DIO6 -------> RF Switch RTC6603SP
-+---------------------------+     |             +--------------------+
-                                  |
-                                  v
-                     Linux PC USB (UARTCL-COBS @ 115200)
+|  USB_SERIAL_JTAG (Native) | <================ | VTCXO (Pin 3) -----> TCXO 32 MHz (Y2)
+|  (or GPIO 43/44 UART0)    |                   | DIO5 / DIO6 -------> RF Switch RTC6603SP
++---------------------------+                   +--------------------+
+          ||
+          v
+Linux PC USB-C (UARTCL-COBS @ 115200 / native USB)
 ```
 
 | Signal / Net | ESP32-S3 GPIO | LR1121 Transceiver Pin | Function / Direction | Configuration Detail |
@@ -132,8 +132,8 @@ All connections between the ESP32-S3 MCU, the Semtech LR1121 transceiver, the TC
 | **VTCXO** | Internal | Pin 3 | Analog Power Out | 3.0V regulated output powering 32 MHz TCXO |
 | **RF_SW_DIO5**| Internal | DIO5 | Control Out | Active LOW during 868 MHz Sub-GHz HF operations |
 | **RF_SW_DIO6**| Internal | DIO6 | Control Out | Active HIGH during 868 MHz Sub-GHz HF operations |
-| **UART0 TX** | **GPIO 43** | - | Output (UART0) | Dedicated binary COBS frame transmission to PC (115200 baud) |
-| **UART0 RX** | **GPIO 44** | - | Input (UART0) | Dedicated binary COBS frame reception from PC (115200 baud) |
+| **USB_SERIAL_JTAG**| **Native USB-C** | - | In/Out (CDC Serial) | **Default Testbed Transport**: Direct single USB-C cable to PC (`/dev/ttyACM0` / `COM3`) |
+| **UART0 TX/RX** | **GPIO 43 / 44** | - | In/Out (Hardware UART0) | Optional alternative for external USB-UART dongle |
 
 ---
 
@@ -174,9 +174,9 @@ Node B executes under **native ESP-IDF v5** on FreeRTOS SMP. Rather than competi
 5. **LoRa Transmission (Link 0)**: `ConvergenceLayerManager` routes the bundle to `LoRaConvergenceLayer`. The SX1276 modem modulates the frame at 868.0 MHz (SF9, BW 250 kHz, CR 4/5, Preamble 8, Sync Word `0x12`).
 6. **Heterogeneous Reception (Node B LR1121)**: Node B's LR1121 detects the preamble, validates header and CRC, raises `RADIO_IRQ` (GPIO 38). The ISR invokes `handleInterrupt()` on Core 1.
 7. **Stream-to-Storage & Block-ACK**: `LoRaConvergenceLayer` on Node B reads the payload via SPI DMA into PSRAM storage (`RamStorage::writeDataAt`). It transmits a 2-byte Cumulative Block-ACK (`BDL_XFER_ACK`) back to Node A and publishes `MUON_EVT_RX_READY`.
-8. **Inter-Core Dispatch**: `SystemBusTask` on Core 0 captures `MUON_EVT_RX_READY`. `StaticRoutingEngine` resolves destination `ipn:3.1` to Link 1 (UARTCL-COBS) and publishes `MUON_EVT_ROUTE_REQ`.
-9. **COBS Streaming**: `UartCobsConvergenceLayer` streams the bundle from PSRAM through `EspUartStream`, computes CRC-16 CCITT-FALSE, applies Consistent Overhead Byte Stuffing, appends delimiter `0x00`, and transmits across GPIO 43 (UART0 TX).
-10. **Delivery to IONe**: The `uartcl-cobs` CLA in Linux IONe unescapes the COBS frame, verifies CRC-16, ingests the RFC 9171 bundle into the ION SDR store, and delivers it to `bpsink` on `ipn:3.1`.
+8. **Inter-Core Dispatch & Timestamp Harmonization**: `SystemBusTask` on Core 0 captures `MUON_EVT_RX_READY`. `BundleAgent` inspects the ingress bundle, harmonizes the relative sensor timestamp into an absolute RFC 9171 DTN epoch timestamp using the network time synchronized from Node C, and consults `StaticRoutingEngine`. The route resolves destination `ipn:3.1` to Link 1 (UARTCL-COBS) and publishes `MUON_EVT_ROUTE_REQ`.
+9. **COBS Streaming**: `UartCobsConvergenceLayer` streams the bundle from PSRAM through `EspUsbSerialJtagStream` (native USB-C port) or `EspUartStream`, computes CRC-16 CCITT-FALSE, applies Consistent Overhead Byte Stuffing, appends delimiter `0x00`, and transmits across the serial link.
+10. **Delivery to IONe**: The `uartcl-cobs` CLA in Linux IONe deframes the COBS packet, verifies CRC-16, ingests the RFC 9171 bundle into the ION SDR store, and delivers it to `bpsink` on `ipn:3.1`.
 
 ---
 
@@ -185,7 +185,7 @@ Node B executes under **native ESP-IDF v5** on FreeRTOS SMP. Rather than competi
    ```bash
    bpsendfile ipn:3.1 ipn:1.2 command.txt
    ```
-2. **Ingress at Node B**: `EspUartStream` receives the binary frame on GPIO 44 (UART0 RX). `UartCobsConvergenceLayer` decodes the packet on-the-fly directly into PSRAM storage, validates the CRC-16, and emits `MUON_EVT_RX_READY`.
+2. **Ingress at Node B**: `EspUsbSerialJtagStream` (or `EspUartStream`) receives the binary frame. `UartCobsConvergenceLayer` decodes the packet on-the-fly directly into PSRAM storage, validates the CRC-16, and emits `MUON_EVT_RX_READY`.
 3. **LoRa Forwarding**: `BundleAgent` inspects destination `ipn:1.2`. `StaticRoutingEngine` resolves Node 1 to Link 0 (`LoRaConvergenceLayer`). The LR1121 transmits the bundle over 868 MHz.
 4. **Ingress at Node A**: Node A's SX1276 receives the LoRa frame into `RamStorage` and publishes `MUON_EVT_RX_READY`.
 5. **Local Delivery**: Node A's `BundleAgent` matches destination `ipn:1.2` with local node number `1`. It publishes `MUON_EVT_BUNDLE_DELIVERED`.
@@ -193,45 +193,150 @@ Node B executes under **native ESP-IDF v5** on FreeRTOS SMP. Rather than competi
 
 ---
 
-## 5. Compilation & Flashing Instructions (Zero-to-Hero)
+## 5. Firmware Configuration & Compilation Guide
 
-### Prerequisites
-1. **PlatformIO Core (CLI)** installed:
-   ```bash
-   python -m pip install -U platformio
-   ```
-2. **Git** installed and repository cloned.
-3. Node A connected via USB (Micro-USB on Feather M0).
-4. Node B connected via USB (USB Type-C on Waveshare ESP32-S3).
+### 5.1 The Heterogeneous Dual-Profile Architecture
+In a heterogeneous DTN deployment, each physical node runs distinct hardware drivers, communication link adapters, RTOS kernels, and peripheral roles from a single unified codebase:
+* **Node A Profile (`.config.adafruit_feather_m0`)**: Configured for the ARM Cortex-M0+ ATSAMD21G18A on Arduino/FreeRTOS. Enables the SX1276 modem driver, I2C Wire bus for BME280 sensor and DS3231 RTC, button debouncing on Pin 5, LED actuation on Pin 13, and volatile Zero-Malloc RAM storage.
+* **Node B Profile (`.config.esp32s3_lr1121_espidf`)**: Configured for the Espressif Xtensa Dual-Core LX7 under native ESP-IDF v5. Enables the third-generation Semtech LR1121 transceiver driver (SPI2 Host, 32 MHz TCXO power, active RF switch), UARTCL-COBS adapter on the native USB-C port, FreeRTOS SMP core pinning, and 2 MB Quad PSRAM storage.
+
+Pre-tested, pristine baseline profiles are maintained in:
+* [node_a_feather_m0.config](file:///d:/Programmazione/workspace_muON_refactoring/muON-DTN/testbeds/heterogeneous_feather_esp32s3/node_a_feather_m0.config)
+* [node_b_esp32s3_lr1121.config](file:///d:/Programmazione/workspace_muON_refactoring/muON-DTN/testbeds/heterogeneous_feather_esp32s3/node_b_esp32s3_lr1121.config)
+
+Before compiling any node, the corresponding profile must be activated as the working `.config` at the root of `muON-DTN`. When PlatformIO builds the project, the pre-build script `apply_kconfig.py` automatically parses `.config`, discovers the active modules, injects the necessary include paths (`CPPPATH`) and library dependencies (`LIB_DEPS`), and generates the C++ macro headers `include/autoconf.h`.
 
 ---
 
-### 5.1 Flashing Node A: Adafruit Feather M0 LoRa
+### 5.2 Interactive Terminal Configuration via `menuconfig`
+The heterogeneous testbed supports two distinct levels of interactive menu configuration:
+
+#### Level 1: Application & Protocol Stack Menu (`Kconfig`)
+Used to configure muON-DTN routing, node EIDs, RF modulation, Convergence Layers, and application plugins across any target platform.
+
+To launch the interactive Kconfig menu:
 ```bash
 cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
 
-# 1. Apply Node A configuration profile
-cp testbeds/heterogeneous_feather_esp32s3/node_a_feather_m0.config .config
+# Launch menuconfig via Python kconfiglib (cross-platform on Windows/Linux)
+python -m menuconfig Kconfig
 
-# 2. Build and upload firmware via PlatformIO
+# Alternatively, launch via PlatformIO custom target:
+pio run -e adafruit_feather_m0 -t menuconfig
+```
+
+##### Key Navigation & Menu Structure:
+1. **`muON Application Settings`**:
+   - `Target Node Role`: Choose between `Adafruit Feather M0 (Node A)` and `ESP32-S3 Dual-Core Gateway (Node B)`.
+   - `Local Node ID`: Node number in the `ipn:` scheme (`1` for Node A, `2` for Node B).
+   - `Remote Node ID`: Destination peer node (`2` for Node A, `1` for Node B).
+2. **`muON Network Layer`**:
+   - `Bundle Protocol Agent (BPA)`: Configure default bundle lifetime (e.g. `3600` s) and maximum active bundles.
+   - `Static Routing Table`: Configure routing entries (e.g. Node 1 $\to$ Link 0 LoRa, Node 3 $\to$ Link 1 UART).
+3. **`muON Convergence Layers`**:
+   - `LoRa Convergence Layer (LoRaCL)`:
+     - Modem Selection: Choose `Semtech SX1276` (Node A) or `Semtech LR1121` (Node B).
+     - RF Parameters: Carrier Frequency (`868.0` MHz), Spreading Factor (`SF9`), Bandwidth (`250` kHz), Coding Rate (`4/5`), Sync Word (`0x12`), TX Power (`14` dBm).
+     - Transceiver Hardware Pins: CS, SCK, MOSI, MISO, RESET, BUSY, IRQ.
+     - LR1121 Hardware Options: Enable 32 MHz TCXO (`CONFIG_MUON_LORA_LR1121_TCXO_ENABLED=y`) and RF switch control (`CONFIG_MUON_LORA_LR1121_RF_SWITCH_ENABLED=y`).
+     - Protocol Timers: Reassembly timeout (`5000` ms), Block-ACK timeout (`3000` ms), Duty Cycle Token Bucket (`1%`).
+   - `UART-COBS Convergence Layer (UARTCL-COBS)`:
+     - Link ID (`1`), Baud Rate (`115200`), Time Synchronization (`y`).
+     - Hardware Interface: Select `Onboard USB-C Port (USB_SERIAL_JTAG)` or `Hardware UART0 GPIO Pins`.
+     - **`Silence Diagnostic Console Logs` (`CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS`)**:
+       - **Enabled (`y`)**: Mutes all ASCII diagnostic messages after startup, dedicating the USB port 100% to binary COBS frames for clean communication with IONe.
+       - **Disabled (`n`)**: Emits human-readable trace logs for debugging.
+4. **`muON Application Plugins`**:
+   - `BME280 Plugin`: Set I2C address (`0x76`), destination EID (`ipn:3.1`), trigger event (`0x0100`, code `1`).
+   - `LED Actuator Plugin`: Output Pin (`13`), Service ID (`2`).
+   - `Button Plugin`: Pin (`5`), active-low pullup debouncing.
+
+> [!TIP]
+> After saving changes in `menuconfig`, the updated configuration is written to `.config`. To preserve your changes for future sessions, copy `.config` to the node's profile file (e.g. `cp .config testbeds/heterogeneous_feather_esp32s3/node_b_esp32s3_lr1121.config`).
+
+#### Level 2: Native ESP-IDF System Layer Menu (Node B Only)
+To configure the low-level silicon features of the ESP32-S3 (bootloader, flash mode, PSRAM, FreeRTOS kernel):
+```bash
+cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
+
+# Launch native ESP-IDF menuconfig for Node B
+pio run -e esp32s3_lr1121_espidf -t menuconfig
+```
+Key ESP-IDF settings for the heterogeneous testbed:
+- **`Component config -> Log output -> Default log verbosity`**: Set to `No output` (`CONFIG_LOG_DEFAULT_LEVEL_NONE=y`) for clean IONe backhauling, or `Info` for debugging.
+- **`Bootloader config -> Bootloader log verbosity`**: Set to `No output` (`CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y`).
+- **`Component config -> ESP32S3-Specific -> Support for external, SPI-connected RAM`**: Ensure Quad PSRAM (`CONFIG_SPIRAM_MODE_QUAD=y`) at 80 MHz.
+
+---
+
+### 5.3 Step-by-Step: Compiling & Flashing Node A (Adafruit Feather M0)
+
+#### 1. Activate Node A Configuration Profile
+* **PowerShell (Windows)**:
+  ```powershell
+  cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
+  Copy-Item testbeds/heterogeneous_feather_esp32s3/node_a_feather_m0.config .config
+  ```
+* **Linux / Bash**:
+  ```bash
+  cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
+  cp testbeds/heterogeneous_feather_esp32s3/node_a_feather_m0.config .config
+  ```
+
+#### 2. Optional: Customize via `menuconfig`
+```bash
+python -m menuconfig Kconfig
+```
+
+#### 3. Compile and Upload Firmware
+Connect Node A via Micro-USB, then build and flash:
+```bash
 pio run -e adafruit_feather_m0 --target upload
 ```
 
+#### 4. Automated Remote Debugging Commands
+Node A's serial debug console (115200 baud) supports remote control commands, eliminating the need to physically press Pin 5:
+* **`'T'` or `'t'`**: Triggers immediate BME280 sampling, generates a BPv7 bundle to `ipn:3.1`, and sends it over LoRa.
+* **`'C'` or `'c'`**: Clears the flash/RAM storage pool before running a new test sequence.
+* **`'S'` or `'s'`**: Prints the number of committed bundles currently held in storage.
+
 ---
 
-### 5.2 Flashing Node B: Waveshare ESP32-S3-LR1121-HF
+### 5.4 Step-by-Step: Compiling & Flashing Node B (Waveshare ESP32-S3)
+
+#### 1. Activate Node B Configuration Profile
+* **PowerShell (Windows)**:
+  ```powershell
+  cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
+  Copy-Item testbeds/heterogeneous_feather_esp32s3/node_b_esp32s3_lr1121.config .config
+  ```
+* **Linux / Bash**:
+  ```bash
+  cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
+  cp testbeds/heterogeneous_feather_esp32s3/node_b_esp32s3_lr1121.config .config
+  ```
+
+#### 2. Select Operating Mode: Production Backhaul vs. Diagnostic Debug
+Node B supports two operational modes via configuration:
+* **Mode A: Production Backhaul (for Node C / IONe Integration)**:
+  - `CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS=y` in `.config`.
+  - In `platformio.ini`: `-D CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS` without `-D CONFIG_MUON_DEBUG`.
+  - In `sdkconfig.defaults`: `CONFIG_LOG_DEFAULT_LEVEL_NONE=y` and `CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y`.
+  - *Result*: The USB-C port is 100% dedicated to binary COBS frames. No boot banners or ASCII logs can corrupt IONe's packet stream.
+* **Mode B: Diagnostic Debugging (for Standalone Troubleshooting)**:
+  - `# CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS is not set` in `.config`.
+  - In `platformio.ini`: add `-D CONFIG_MUON_DEBUG`.
+  - In `sdkconfig.defaults`: `CONFIG_LOG_DEFAULT_LEVEL_INFO=y`.
+  - *Result*: Comprehensive human-readable logs for LR1121 events, LoRaCL reassembly, and BPA routing.
+
+#### 3. Compile and Upload Firmware
+Connect Node B via USB-C, then compile and flash using the native ESP-IDF toolchain:
 ```bash
-cd d:/Programmazione/workspace_muON_refactoring/muON-DTN
-
-# 1. Apply Node B ESP32-S3 configuration profile
-cp testbeds/heterogeneous_feather_esp32s3/node_b_esp32s3_lr1121.config .config
-
-# 2. Build and upload firmware using native ESP-IDF toolchain
 pio run -e esp32s3_lr1121_espidf --target upload
 ```
 
-> [!TIP]
-> If PlatformIO prompts for flashing permissions on Windows, verify that the Silicon Labs / CH343 / Espressif USB-JTAG driver is correctly bound to a COM port in Device Manager.
+> [!NOTE]
+> If `esptool.py` fails to auto-reset the ESP32-S3 into the bootloader on Windows, hold down the onboard **BOOT** button (GPIO 0), tap the **RESET** button, and release BOOT before running the upload command.
 
 ---
 
@@ -315,45 +420,63 @@ The gateway script automatically initializes:
 ## 7. Step-by-Step Testbed Execution
 
 ### 7.1 Test 1: Forward Telemetry Flow (Node A $\to$ Node B $\to$ PC IONe)
-1. On the Linux PC, open a terminal and launch the DTN telemetry sink on endpoint `ipn:3.1`:
+1. On the Linux PC (Node C), open a terminal and launch the DTN telemetry sink on endpoint `ipn:3.1`:
    ```bash
    bpsink ipn:3.1
    ```
-2. Press the pushbutton on **Node A** (connected to Pin 5).
-3. **Expected Results**:
-   - **Node A**: Pin 13 LED flashes briefly upon bundle generation and LoRa transmission.
-   - **Node B (ESP32-S3 Serial Monitor)**:
+2. Trigger bundle transmission on **Node A**:
+   - Either press the physical pushbutton connected to **Pin 5**.
+   - Or send the ASCII character **`'T'`** over Node A's serial monitor (`COM4` / `/dev/ttyUSB0` at 115200 baud).
+3. **Execution Trace & Verified Results**:
+   - **Node A (Feather M0 SAMD21)**:
      ```text
-     [I] [LR1121] Packet received (Length: 58 bytes, RSSI: -68 dBm, SNR: +9.2 dB)
-     [I] [LoRaCL] Out-of-order segment 0/1 committed to PSRAM storage handle 0x0201
-     [I] [LoRaCL] Transmitted Cumulative Block-ACK (BDL_XFER_ACK) to Node 1
-     [I] [BPA] Ingress bundle delivered to CLM for forwarding -> Link 1 (UARTCL)
-     [I] [UARTCL] Streamed 58 bytes COBS frame to PC IONe
+     [Serial Cmd] 'T' received: Remote trigger -> Sampling BME280 & creating bundle!
+     [BME280] Sampled sensor: T=26.27 C, H=48.66 %, P=1016.07 hPa
+     [BME280] Generated ADU (33 bytes): {"T":26.27,"H":48.66,"P":1016.07}
+     [BPA] sendLocalData: Dest=ipn:3.1, PayloadLen=33 B, Priority=1, Lifetime=3600s
+     [BPA] Bundle stored (Handle: 10496, Size: 75 B). Custody registered (Active: 1)
+     [LoRaCL] Sending segment 1/1 (Payload: 75 B, Wire: 78 B, ToA: 226 ms)...
+     [LoRaCL] Received BDL_XFER_ACK for Session 7 -> Publishing TX_SUCCESS.
+     [BPA] TX_SUCCESS confirmed for Handle 10496. Releasing custody.
      ```
-   - **Linux PC (`bpsink`)**: Outputs the received JSON payload:
+   - **Node B (ESP32-S3 + LR1121 Gateway)**:
+     ```text
+     [LoRaCL] RX packet: len=78 B, RSSI=-29 dBm, SNR=13 dB
+     [LoRaCL] Sending BDL_XFER_ACK for Session 7...
+     [LoRaCL] Bundle completely reassembled (Handle: 512). Publishing MUON_EVT_RX_READY.
+     [BPA] Ingress bundle: Dest=ipn:3.1, Src=ipn:1.1, PayloadLen=33 B
+     [BPA] Harmonizing IoT timestamp for Handle 512 (Old TS: 25885 -> New TS: 845649565)
+     [BPA] Forwarding Bundle Handle 769 -> Publishing MUON_EVT_ROUTE_REQ
+     [CLM] Dispatching bundle 769 to Adapter Link ID 1 (UARTCL)...
+     [UARTCL] Transmitting bundle Handle 769 (79 B) via COBS framing...
+     [UARTCL] Bundle 769 sent over serial link. Publishing MUON_EVT_TX_SUCCESS.
+     ```
+   - **Linux PC Node C (`bpsink ipn:3.1`)**:
+     Receives and prints the harmonized RFC 9171 telemetry bundle:
      ```json
-     {"node":1,"t":23.4,"p":1012.8,"h":48.2}
+     {"T":26.27,"H":48.66,"P":1016.07}
      ```
 
 ---
 
-### 7.2 Test 2: Reverse Command Actuation Flow (PC IONe $\to$ Node B $\to$ Node A)
-1. On the Linux PC, create a command payload:
+### 7.2 Test 2: Reverse Command Actuation Flow (PC IONe $\to$ Node B $\to$ Node A Actuator)
+1. On the Linux PC (Node C), create an actuation payload file:
    ```bash
    echo "TOGGLE" > cmd.txt
    ```
-2. Transmit the bundle to Node A's LED actuator endpoint (`ipn:1.2`):
+2. Transmit the command bundle to Node A's LED actuator endpoint (`ipn:1.2`):
    ```bash
    bpsendfile ipn:3.1 ipn:1.2 cmd.txt
    ```
-3. **Expected Results**:
-   - **Node B**: Receives COBS frame over UART, validates CRC-16, forwards across LoRa Link 0 using the LR1121.
-   - **Node A**: Pin 13 `LED_BUILTIN` turns **ON**.
-4. Repeat the command:
+3. **Execution Trace & Verified Results**:
+   - **Node C (IONe `uartcobsclo`)**: Formats the bundle into a COBS-framed DATA packet (`0x10`) with CRC-16 CCITT and transmits it across `/dev/ttyNodeB`.
+   - **Node B (ESP32-S3)**: Ingests the COBS frame, verifies CRC-16, evaluates routing (`Dest Node 1 -> Link ID 0 LoRa`), and transmits the bundle over the air using the LR1121.
+   - **Node A (Feather M0)**: Receives the LoRa packet, reassembles the bundle, matches local endpoint `ipn:1.2`, dispatches `MUON_EVT_BUNDLE_DELIVERED` to `LedActuatorPlugin`, and toggles Pin 13 (`LED_BUILTIN` turns **ON**).
+4. Send the command again:
    ```bash
    bpsendfile ipn:3.1 ipn:1.2 cmd.txt
    ```
-   - **Node A**: Pin 13 `LED_BUILTIN` turns **OFF** (toggled).
+   - Pin 13 `LED_BUILTIN` turns **OFF** (state toggled successfully across the heterogeneous DTN chain $C \to B \to A$).
 
 ---
 
@@ -373,7 +496,8 @@ cd d:/Programmazione/workspace_muON_refactoring/muON-DTN/testbeds/heterogeneous_
 | **LR1121 fails to transmit or receive (`waitOnBusy timeout`)** | `BUSY` line held HIGH due to unpowered TCXO | Ensure `CONFIG_MUON_LORA_LR1121_TCXO_ENABLED=y`. The 32 MHz TCXO must be initialized with 3.0V supply (`0x06`) before radio commands. |
 | **Node A transmits, but Node B never receives** | Incompatible LoRa sync word or RF front-end switch | 1. Verify `CONFIG_MUON_LORA_SYNC_WORD=0x12` on both nodes.<br>2. Verify `SetDioRfSwitchConfig` sets `DIO6=HIGH, DIO5=LOW` for Sub-GHz HF 868 MHz. |
 | **Node A never receives packets from Node B** | Missing `DIO0` hardware jumper on Feather M0 | Solder bridge between pad `DIO0` and `Pin 3` on the bottom of the Feather M0 board. |
-| **COBS framing errors in IONe logs (`ion.log`)** | Baudrate mismatch or stray serial prints on UART0 | Ensure baudrate is exactly 115200. Debug logs on Node B must not contaminate UART0 if used for binary COBS framing. |
+| **COBS framing errors in IONe logs (`ion.log`)** | Stray serial ASCII prints / log messages on active stream | For testbed operations, enable `CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS=y` in Kconfig. This automatically mutes `ESP_LOG` messages at runtime after startup, keeping the USB-Serial-JTAG stream 100% binary. For troubleshooting, disable this flag to view full logs. |
 | **Permission denied on serial port in Linux** | User not in `dialout` group | Run `sudo usermod -a -G dialout $USER`, then log out and log back into Linux. |
-| **ESP-IDF build fails: PSRAM symbol missing** | Missing PSRAM build flags in PlatformIO | Ensure `board_build.psram_type = opi` and `CONFIG_ESP32S3_SPIRAM_SUPPORT=y` in `sdkconfig.defaults`. |
+| **ESP-IDF bootloader crash: `PSRAM ID read error: 0x00000000`** | Wrong PSRAM line mode (Octal vs. Quad) | The Waveshare ESP32-S3-LR1121 module uses the **ESP32-S3FH4R2** SoC (4 MB Flash + 2 MB Quad PSRAM). Ensure `board_build.psram_type = qio` and `board_build.flash_mode = dio` in `platformio.ini`, and `CONFIG_SPIRAM_MODE_QUAD=y` in `sdkconfig.defaults`. Octal mode (`opi`) is incompatible and causes panic. |
+| **UART-COBS: Error opening specified port** in `ion.log` | 1. Colon truncation in `/dev/serial/by-id/...` with MAC colons (`1C:DB:D4...`)<br>2. Device connected to Windows host without WSL/VM passthrough, or port held open by another process (`pio device monitor`) | 1. Use the udev symlink `/dev/ttyNodeB` (Method B) or recompile IONe with the `strrchr` patch in `libuartcobs.c`.<br>2. Ensure exclusive port access: close any serial monitor on Windows before attaching to Linux/WSL (`usbipd wsl attach`). |
 | **ETSI duty cycle rejection on LoRaCL** | Transmission exceeds 1% hourly limit (36s) | Allow the token bucket to replenish (1 ms every 100 ms) or temporarily set `CONFIG_MUON_LORA_DUTY_CYCLE_ENABLED=n` in testing. |
