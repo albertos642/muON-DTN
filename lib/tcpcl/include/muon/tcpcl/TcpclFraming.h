@@ -107,6 +107,57 @@ static inline uint16_t ntoh16(uint16_t val) {
     return ntohs(val);
 }
 
+// -----------------------------------------------------------------------------
+// TCPCLv3 (RFC 7242) Protocol Definitions
+// -----------------------------------------------------------------------------
+enum class V3MessageType : uint8_t {
+    DATA_SEGMENT  = 0x1,
+    ACK_SEGMENT   = 0x2,
+    REFUSE_BUNDLE = 0x3,
+    KEEPALIVE     = 0x4,
+    SHUTDOWN      = 0x5
+};
+
+constexpr uint8_t V3_FLAG_START = 0x02;
+constexpr uint8_t V3_FLAG_END   = 0x01;
+
+/**
+ * @brief Encodes a 64-bit integer into a Self-Delimiting Numeric Value (SDNV).
+ */
+static inline size_t encodeSdnv(uint64_t val, uint8_t* out, size_t maxLen) {
+    uint8_t tmp[10];
+    size_t len = 0;
+    tmp[len++] = (uint8_t)(val & 0x7F);
+    val >>= 7;
+    while (val > 0) {
+        tmp[len++] = (uint8_t)((val & 0x7F) | 0x80);
+        val >>= 7;
+    }
+    if (len > maxLen) return 0;
+    for (size_t i = 0; i < len; ++i) {
+        out[i] = tmp[len - 1 - i];
+    }
+    return len;
+}
+
+/**
+ * @brief Decodes an SDNV from a byte buffer.
+ * @return True if a complete SDNV was decoded, false if more bytes are needed or on overflow.
+ */
+static inline bool decodeSdnv(const uint8_t* in, size_t inLen, uint64_t& val, size_t& bytesRead) {
+    val = 0;
+    bytesRead = 0;
+    for (size_t i = 0; i < inLen; ++i) {
+        bytesRead++;
+        val = (val << 7) | (in[i] & 0x7F);
+        if ((in[i] & 0x80) == 0) {
+            return true;
+        }
+        if (bytesRead > 10) return false;
+    }
+    return false;
+}
+
 } // namespace tcpcl
 } // namespace muon
 

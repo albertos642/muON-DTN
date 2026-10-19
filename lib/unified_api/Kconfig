@@ -1,0 +1,38 @@
+# @file Kconfig
+# @brief Configuration options for Unibo Unified API abstraction and DTNsuite tools.
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_UNIFIED_API_ENABLED
+    bool "Unibo Unified API Abstraction Layer & DTNsuite Tools"
+    default y
+    help
+      Enables the standardized Unibo DTN Application Programming Interface (al_socket,
+      al_bundle, al_types) enabling drop-in compatibility with DTNsuite applications.
+
+if MUON_UNIFIED_API_ENABLED
+
+config MUON_UNIFIED_API_MAX_REGISTRATIONS
+    int "Maximum Concurrent Registered Application Endpoints"
+    default 8
+    range 1 64
+    help
+      Maximum number of distinct application endpoints that can register simultaneously.
+
+config MUON_APP_CHAT_ENABLED
+    bool "Enable muon-chat (Interoperable with DTNsuite dtnchat)"
+    default y
+    help
+      Compiles the muon-chat application library and CLI formatting, generating
+      Type 't' text frames matching the Unibo dtnchat protocol.
+
+config MUON_APP_PERF_ENABLED
+    bool "Enable muon-perf (Interoperable with DTNsuite dtnperf)"
+    default y
+    help
+      Compiles the muon-perf benchmark tool, serializing and deserializing
+      24-byte binary performance headers matching the Unibo dtnperf protocol.
+
+endif # MUON_UNIFIED_API_ENABLED

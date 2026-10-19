@@ -23,6 +23,9 @@
 #include <muon/net/TcpServer.h>
 #include <muon/tcpcl/ITcpDialect.h>
 #include <muon/tcpcl/TcpclV4Dialect.h>
+#include <muon/tcpcl/TcpclV3Dialect.h>
+#include <muon/tcpcl/MtcpDialect.h>
+#include <muon/tcpcl/TcpclAutoNegotiator.h>
 
 #if defined(__has_include)
 #if __has_include("autoconf.h")
@@ -42,7 +45,7 @@ typedef uint32_t (*TcpTimeProviderFn)();
 /**
  * @brief Full TCP Convergence Layer Adapter.
  * Provides simultaneous passive server listening and active outbound client session.
- * Zero-malloc, stream-to-storage architecture.
+ * Zero-malloc, stream-to-storage architecture with dynamic autonegotiation.
  */
 class TcpConvergenceLayer : public clm::IConvergenceLayer {
 public:
@@ -56,8 +59,8 @@ private:
     net::TcpSocket _serverClient;
     net::TcpSocket _outboundClient;
 
-    TcpclV4Dialect _defaultServerDialect;
-    TcpclV4Dialect _defaultClientDialect;
+    TcpclAutoNegotiator _defaultServerDialect;
+    TcpclAutoNegotiator _defaultClientDialect;
 
     ITcpDialect* _serverDialect;
     ITcpDialect* _clientDialect;

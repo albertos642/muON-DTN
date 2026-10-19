@@ -2,6 +2,7 @@
 Common environment settings and helper routines for muON-DTN SuperGateway test suite.
 """
 
+import os
 import sys
 import time
 import subprocess
@@ -9,18 +10,42 @@ import threading
 import ctypes
 import ctypes.wintypes as w
 
-SUPERGW_IP = "10.1.73.57"
-ZERAXA_IP = "10.0.0.20"
-ZERAXA_SSH_PORT = "64246"
-ZERAXA_SSH_USER = "alberto"
-SUPERGW_UDP_PORT = 4556
-SUPERGW_TCP_PORT = 4556
-ZERAXA_UDP_PORT = 4556
-ZERAXA_TCP_PORT = 4557
+# Add universal_interop path to sys.path
+_cur_dir = os.path.dirname(os.path.abspath(__file__))
+_interop_dir = os.path.abspath(os.path.join(_cur_dir, "..", "..", "universal_interop"))
+if _interop_dir not in sys.path:
+    sys.path.insert(0, _interop_dir)
 
-COM_SUPERGW = "COM3"
-COM_NODE_A = "COM4"
-BAUD_RATE = 115200
+try:
+    from config_manager import get_testbed_config
+    _cfg = get_testbed_config()
+except Exception:
+    _cfg = {
+        "SUPERGW_IP": "10.1.73.57",
+        "ZERAXA_IP": "10.0.0.20",
+        "ZERAXA_SSH_PORT": 64246,
+        "ZERAXA_SSH_USER": "alberto",
+        "SUPERGW_UDP_PORT": 4556,
+        "SUPERGW_TCP_PORT": 4556,
+        "ZERAXA_UDP_PORT": 4556,
+        "ZERAXA_TCP_PORT": 4557,
+        "COM_SUPERGW": "COM3",
+        "COM_NODE_A": "COM4",
+        "BAUD_RATE": 115200
+    }
+
+SUPERGW_IP = _cfg.get("SUPERGW_IP", "10.1.73.57")
+ZERAXA_IP = _cfg.get("ZERAXA_IP", "10.0.0.20")
+ZERAXA_SSH_PORT = str(_cfg.get("ZERAXA_SSH_PORT", 64246))
+ZERAXA_SSH_USER = _cfg.get("ZERAXA_SSH_USER", "alberto")
+SUPERGW_UDP_PORT = int(_cfg.get("SUPERGW_UDP_PORT", 4556))
+SUPERGW_TCP_PORT = int(_cfg.get("SUPERGW_TCP_PORT", 4556))
+ZERAXA_UDP_PORT = int(_cfg.get("ZERAXA_UDP_PORT", 4556))
+ZERAXA_TCP_PORT = int(_cfg.get("ZERAXA_TCP_PORT", 4557))
+
+COM_SUPERGW = _cfg.get("COM_SUPERGW", "COM3")
+COM_NODE_A = _cfg.get("COM_NODE_A", "COM4")
+BAUD_RATE = int(_cfg.get("BAUD_RATE", 115200))
 
 # ANSI Color codes for formatted terminal output
 class Colors:

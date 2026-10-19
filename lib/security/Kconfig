@@ -1,0 +1,68 @@
+# @file Kconfig
+# @brief Configuration options for Cryptographic Security Extensions (TLS 1.3 / DTLS / mTLS).
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_SECURITY_ENABLED
+    bool "Cryptographic Security Extensions (TLS 1.3 / DTLS / mTLS)"
+    default y if GGG_TARGET_NATIVE || CHIP_ESP32S3
+    default n
+    depends on MUON_TCPCL_ENABLED || MUON_UDPCL_ENABLED
+    depends on CHIP_ESP32S3 || GGG_TARGET_NATIVE || BOARD_CUSTOM
+    help
+      Enables cryptographic transport security layers for DTN convergence layers.
+      Supports RFC 9174 Section 5 TLS 1.3 Contact Header upgrade and Mutual TLS (mTLS).
+      Note: Cortex-M0+ (SAMD21) platforms are excluded due to RAM constraints (< 32 KB).
+
+if MUON_SECURITY_ENABLED
+
+config MUON_SECURITY_TLS13
+    bool "Enable TLS 1.3 Stream Security (TCPCLv4)"
+    default y
+    depends on MUON_TCPCL_ENABLED
+    help
+      Performs cryptographic handshake upgrade on TCPCLv4 sessions immediately
+      following the Contact Header exchange (RFC 9174 Section 5).
+
+config MUON_SECURITY_DTLS
+    bool "Enable DTLS Datagram Security (UDPCL)"
+    default y
+    depends on MUON_UDPCL_ENABLED
+    help
+      Provides DTLS secure datagram channels for UDPCL transmissions.
+
+config MUON_SECURITY_MTLS
+    bool "Enforce Mutual TLS (mTLS) Client Certificate Authentication"
+    default n
+    help
+      Requires connecting peers to present a valid X.509 client certificate signed
+      by a trusted Certificate Authority (CA). Rejects unauthenticated connections.
+
+config MUON_SECURITY_ALPN_DTN
+    bool "Advertise DTN ALPN Protocols ('tcpclv4', 'dtn')"
+    default y
+    help
+      Sets Application-Layer Protocol Negotiation (ALPN) extensions in TLS ClientHello
+      and ServerHello to negotiate DTN transport cleanly.
+
+choice
+    prompt "Cryptographic Backend Provider"
+    default MUON_SECURITY_BACKEND_OPENSSL if GGG_TARGET_NATIVE
+    default MUON_SECURITY_BACKEND_MBEDTLS if CHIP_ESP32S3
+    help
+      Selects the underlying SSL/TLS cryptographic engine.
+
+    config MUON_SECURITY_BACKEND_OPENSSL
+        bool "OpenSSL / LibreSSL (Native POSIX/Windows)"
+        depends on GGG_TARGET_NATIVE
+
+    config MUON_SECURITY_BACKEND_MBEDTLS
+        bool "mbedTLS with Hardware Cryptographic Acceleration"
+        depends on CHIP_ESP32S3 || GGG_PLATFORM_ESP_IDF
+        help
+          Lightweight embedded TLS engine utilizing ESP32-S3 hardware RSA/AES/SHA accelerators.
+endchoice
+
+endif # MUON_SECURITY_ENABLED

@@ -56,4 +56,36 @@ config MUON_TCPCL_TRANSFER_MRU
     help
       Maximum total bundle size accepted in a single transfer.
 
+menu "TCPCL Dialects & Autonegotiation"
+
+config MUON_TCPCL_AUTONEGOTIATION
+    bool "Enable Polymorphic Dialect Autonegotiation"
+    default y
+    help
+      Automatically inspects inbound streams and detects whether peer is running
+      RFC 9174 (TCPCLv4), RFC 7242 (TCPCLv3), or mTCPCL/STCP.
+
+config MUON_TCPCL_DIALECT_V4
+    bool "Support TCPCLv4 (RFC 9174)"
+    default y
+    help
+      Standard TCPCL version 4 with Contact Header ('dtn!\x04') and SESS_INIT negotiation.
+      Used by μD3TN, hardy, and HDTN.
+
+config MUON_TCPCL_DIALECT_V3
+    bool "Support Legacy TCPCLv3 (RFC 7242)"
+    default y
+    help
+      Legacy TCPCL version 3 with SDNV length-prefixed segment framing.
+      Used by NASA/JPL IONe, Unibo-BP, and DTNME.
+
+config MUON_TCPCL_DIALECT_MTCP
+    bool "Support Minimal TCP (mTCPCL / STCP)"
+    default y
+    help
+      Zero-overhead 4-byte Big-Endian length header without contact headers.
+      Used by picoD3TN, ION STCP, and draft-ietf-dtn-mtcpcl.
+
+endmenu
+
 endif # MUON_TCPCL_ENABLED

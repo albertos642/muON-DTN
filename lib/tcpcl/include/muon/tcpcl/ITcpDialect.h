@@ -23,7 +23,9 @@ namespace tcpcl {
 enum class TcpDialectType : uint8_t {
     TCPCL_V4 = 0, // IETF RFC 9174
     TCPCL_V3 = 1, // IETF RFC 7242 (SDNV / IONe)
-    MTCP     = 2  // Minimal TCP CLA (draft-ietf-dtn-mtcpcl)
+    MTCP     = 2, // Minimal TCP CLA (draft-ietf-dtn-mtcpcl / ud3tn)
+    STCP     = 3, // Simple TCP (ION STCP)
+    AUTO     = 255 // Dynamic runtime autonegotiation
 };
 
 /**

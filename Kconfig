@@ -67,6 +67,8 @@ menu "muON Network Layer"
     orsource "lib/net_socket/Kconfig"
     orsource "lib/udpcl/Kconfig"
     orsource "lib/tcpcl/Kconfig"
+    orsource "lib/security/Kconfig"
+    orsource "lib/unified_api/Kconfig"
     orsource "lib/wifi_manager/Kconfig"
 endmenu
 

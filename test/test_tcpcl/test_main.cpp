@@ -26,6 +26,9 @@
 #include <muon/tcpcl/TcpclFraming.h>
 #include <muon/tcpcl/ITcpDialect.h>
 #include <muon/tcpcl/TcpclV4Dialect.h>
+#include <muon/tcpcl/TcpclV3Dialect.h>
+#include <muon/tcpcl/MtcpDialect.h>
+#include <muon/tcpcl/TcpclAutoNegotiator.h>
 #include <muon/tcpcl/TcpConvergenceLayer.h>
 
 using namespace ggg::system;
@@ -368,6 +371,142 @@ void test_tcpclv4_session_termination(void) {
     TEST_ASSERT_TRUE(dialect.isEnding());
 }
 
+/**
+ * @brief Test TCPCLv3 (RFC 7242) handshake and bundle transmission.
+ */
+void test_tcpclv3_handshake_and_bundle(void) {
+    TcpclV3Dialect client("ipn:1.1");
+    TcpclV3Dialect server("ipn:2.1");
+
+    uint8_t clientBuf[256];
+    size_t clientLen = 0;
+    client.onConnected(true, clientBuf, sizeof(clientBuf), clientLen);
+    TEST_ASSERT_TRUE(clientLen > 4);
+    TEST_ASSERT_EQUAL_HEX8('d', clientBuf[0]);
+    TEST_ASSERT_EQUAL_HEX8('t', clientBuf[1]);
+    TEST_ASSERT_EQUAL_HEX8('n', clientBuf[2]);
+    TEST_ASSERT_EQUAL_HEX8('!', clientBuf[3]);
+    TEST_ASSERT_EQUAL_HEX8(0x03, clientBuf[4]); // RFC 7242 version 3
+
+    // Server connects passively
+    uint8_t serverBuf[256];
+    size_t serverLen = 0;
+    server.onConnected(false, serverBuf, sizeof(serverBuf), serverLen);
+
+    // Feed client contact header to server
+    StorageHandle_t rxH = GGG_INVALID_HANDLE;
+    uint8_t replyBuf[256];
+    size_t replyLen = 0;
+    TEST_ASSERT_TRUE(server.processRxBytes(clientBuf, clientLen, &s_storageServer, replyBuf, sizeof(replyBuf), replyLen, rxH));
+    TEST_ASSERT_TRUE(server.isEstablished());
+    TEST_ASSERT_TRUE(replyLen > 4);
+    TEST_ASSERT_EQUAL_HEX8(0x03, replyBuf[4]);
+
+    // Feed server contact header to client
+    uint8_t dummyBuf[64];
+    size_t dummyLen = 0;
+    TEST_ASSERT_TRUE(client.processRxBytes(replyBuf, replyLen, &s_storageClient, dummyBuf, sizeof(dummyBuf), dummyLen, rxH));
+    TEST_ASSERT_TRUE(client.isEstablished());
+
+    // Send bundle from client to server
+    const uint8_t testPayload[] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE };
+    StorageHandle_t txH = s_storageClient.beginWrite();
+    s_storageClient.writeData(txH, testPayload, sizeof(testPayload));
+    s_storageClient.commitWrite(txH);
+
+    TEST_ASSERT_TRUE(client.startBundleTransfer(&s_storageClient, txH));
+    uint8_t segBuf[128];
+    size_t segLen = 0;
+    bool isLast = false;
+    TEST_ASSERT_TRUE(client.getNextSegment(&s_storageClient, segBuf, sizeof(segBuf), segLen, isLast));
+    TEST_ASSERT_TRUE(isLast);
+    TEST_ASSERT_EQUAL_HEX8(0x13, segBuf[0]); // DATA_SEGMENT (0x10) | START (0x02) | END (0x01)
+
+    StorageHandle_t completedH = GGG_INVALID_HANDLE;
+    TEST_ASSERT_TRUE(server.processRxBytes(segBuf, segLen, &s_storageServer, dummyBuf, sizeof(dummyBuf), dummyLen, completedH));
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, completedH);
+    TEST_ASSERT_EQUAL(sizeof(testPayload), s_storageServer.getSize(completedH));
+
+    uint8_t readBack[16];
+    s_storageServer.readData(completedH, 0, readBack, sizeof(testPayload));
+    TEST_ASSERT_EQUAL_MEMORY(testPayload, readBack, sizeof(testPayload));
+}
+
+/**
+ * @brief Test mTCPCL / STCP length-prefixed bundle transfer.
+ */
+void test_mtcp_bundle_transfer(void) {
+    MtcpDialect client;
+    MtcpDialect server;
+
+    uint8_t dummy[64];
+    size_t dummyLen = 0;
+    client.onConnected(true, dummy, sizeof(dummy), dummyLen);
+    server.onConnected(false, dummy, sizeof(dummy), dummyLen);
+
+    TEST_ASSERT_TRUE(client.isEstablished());
+    TEST_ASSERT_TRUE(server.isEstablished());
+
+    const uint8_t testPayload[] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+    StorageHandle_t txH = s_storageClient.beginWrite();
+    s_storageClient.writeData(txH, testPayload, sizeof(testPayload));
+    s_storageClient.commitWrite(txH);
+
+    TEST_ASSERT_TRUE(client.startBundleTransfer(&s_storageClient, txH));
+    uint8_t segBuf[128];
+    size_t segLen = 0;
+    bool isLast = false;
+    TEST_ASSERT_TRUE(client.getNextSegment(&s_storageClient, segBuf, sizeof(segBuf), segLen, isLast));
+    TEST_ASSERT_TRUE(isLast);
+    // First 4 bytes must be big-endian 6 (0x00000006)
+    TEST_ASSERT_EQUAL_HEX8(0x00, segBuf[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, segBuf[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, segBuf[2]);
+    TEST_ASSERT_EQUAL_HEX8(0x06, segBuf[3]);
+    TEST_ASSERT_EQUAL(4 + sizeof(testPayload), segLen);
+
+    StorageHandle_t completedH = GGG_INVALID_HANDLE;
+    TEST_ASSERT_TRUE(server.processRxBytes(segBuf, segLen, &s_storageServer, dummy, sizeof(dummy), dummyLen, completedH));
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, completedH);
+    TEST_ASSERT_EQUAL(sizeof(testPayload), s_storageServer.getSize(completedH));
+
+    uint8_t readBack[16];
+    s_storageServer.readData(completedH, 0, readBack, sizeof(testPayload));
+    TEST_ASSERT_EQUAL_MEMORY(testPayload, readBack, sizeof(testPayload));
+}
+
+/**
+ * @brief Test TcpclAutoNegotiator dynamically switching dialects.
+ */
+void test_tcpcl_autonegotiation(void) {
+    // 1. AutoNegotiator adapts to incoming TCPCLv3
+    TcpclV3Dialect v3Client("ipn:3.1");
+    TcpclAutoNegotiator autoServer("ipn:9.1");
+
+    uint8_t chBuf[128];
+    size_t chLen = 0;
+    v3Client.onConnected(true, chBuf, sizeof(chBuf), chLen);
+
+    uint8_t srvTx[128];
+    size_t srvTxLen = 0;
+    StorageHandle_t completedH = GGG_INVALID_HANDLE;
+    autoServer.onConnected(false, srvTx, sizeof(srvTx), srvTxLen);
+
+    TEST_ASSERT_TRUE(autoServer.processRxBytes(chBuf, chLen, &s_storageServer, srvTx, sizeof(srvTx), srvTxLen, completedH));
+    TEST_ASSERT_EQUAL((int)TcpDialectType::TCPCL_V3, (int)autoServer.getType());
+    TEST_ASSERT_TRUE(autoServer.isEstablished());
+
+    // 2. AutoNegotiator adapts to incoming mTCP
+    TcpclAutoNegotiator mtcpAutoServer("ipn:9.1");
+    mtcpAutoServer.onConnected(false, srvTx, sizeof(srvTx), srvTxLen);
+
+    uint8_t rawMtcpFrame[] = { 0x00, 0x00, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF };
+    TEST_ASSERT_TRUE(mtcpAutoServer.processRxBytes(rawMtcpFrame, sizeof(rawMtcpFrame), &s_storageServer, srvTx, sizeof(srvTx), srvTxLen, completedH));
+    TEST_ASSERT_EQUAL((int)TcpDialectType::MTCP, (int)mtcpAutoServer.getType());
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, completedH);
+    TEST_ASSERT_EQUAL(4, s_storageServer.getSize(completedH));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -377,6 +516,9 @@ int main(void) {
     RUN_TEST(test_tcpclv4_multisegment_transfer);
     RUN_TEST(test_tcpcl_loopback_socket_e2e);
     RUN_TEST(test_tcpclv4_session_termination);
+    RUN_TEST(test_tcpclv3_handshake_and_bundle);
+    RUN_TEST(test_mtcp_bundle_transfer);
+    RUN_TEST(test_tcpcl_autonegotiation);
 
     return UNITY_END();
 }

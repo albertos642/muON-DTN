@@ -54,10 +54,30 @@ muON-DTN operates as an application-level protocol stack executing atop the modu
 |                     Convergence Layer Manager (CLM) - Multi-Link                       |
 |  - Multi-Link Dispatcher & Concurrent Physical Interface Abstraction                  |
 +--------------------+--------------------+---------------------+-----------------------+
-                     |                    |                     |
+                     |                    |                     |                       |
 +--------------------v----+  +------------v-------+  +----------v---------+  +----------v---------+
-| LoRa CL (868MHz)        |  | UART-COBS CL       |  | UDPCL (RFC 7122)   |  | TCPCLv4 (RFC 9174) |
-| - Bitwise Polymorphic Hdr| | - COBS Stream Framer| | - Wire Datagrams   |  | - 'dtn!' v4 Header |
+| LoRa CL (868MHz)        |  | UART-COBS CL       |  | UDPCL Dual-Dialect |  | TCPCL Polymorphic  |
+| - Bitwise Polymorphic   |  | - COBS Stream      |  | - RFC 7122 Raw BPv7|  | - RFC 9174 (v4)    |
+| - LR1121 & SX1276       |  | - CRC-16 CCITT     |  | - Draft-04 Framed  |  | - RFC 7242 (v3)    |
+| - Duty Cycle Enforcer   |  | - Unibo-BP & IONe  |  | - Autonegotiator   |  | - mTCPCL / STCP    |
+| - In-place Reassembly   |  | - Parity Support   |  | - Zero-copy datagram| - Autonegotiator   |
++-------------------------+  +--------------------+  +--------------------+  +----------+---------+
+                                                                                        |
+                                                             +--------------------------v---------+
+                                                             | Security Extensions Engine         |
+                                                             | - TLS 1.3 Cryptographic Upgrade    |
+                                                             | - DTLS Datagram Security           |
+                                                             | - mTLS Client Certificate Auth     |
+                                                             | - ALPN ('tcpclv4', 'dtn')          |
+                                                             +------------------------------------+
+                                                                                        |
+                                                             +--------------------------v---------+
+                                                             | Unified API & DTNsuite Tools       |
+                                                             | - al_socket / al_bundle C Interface|
+                                                             | - muon-chat (matching dtnchat)     |
+                                                             | - muon-perf (matching dtnperf)     |
+                                                             | - muon_node Standalone POSIX CLI   |
+                                                             +------------------------------------+
 | - Stop-and-Wait ACK     |  | - CRC-16 CCITT     |  | - Zero-Copy Socket |  | - SESS_INIT Negot. |
 | - 1% Duty Cycle Bucket  |  | - Stream-to-Storage|  | - Reverse Auto-Peer|  | - Keepalive Engine |
 | - SX1276 / LR1121 Modems|  |   Atomic Rollback  |  | - Port 4556 Bind   |  | - Port 4556 Listen |
@@ -292,6 +312,73 @@ Node B is configured to listen continuously over LoRa, receive physical segments
    [LORA] CRC or segment integrity check failed. Aborting storage transaction.
    [HAL] RamStorage: abortWrite executed on Handle 0x0001. Zero leaked blocks.
    ```
+
+---
+
+## Universal Compatibility Update & Multi-Stack Interoperability
+
+The **Universal Compatibility Update** establishes complete protocol overlap between muON-DTN and all reference DTN implementations in `interoperability-references/`:
+
+### 1. Multi-Stack Interoperability Matrix
+
+| Reference Implementation | Transport Protocols | Framing Dialects Supported by muON-DTN | Verified Interoperability |
+| :--- | :--- | :--- | :--- |
+| **NASA/JPL IONe** | TCP, UDP, UART | STCP, TCPCLv3 (RFC 7242), RFC 7122 UDPCL, UARTCL-COBS | Full Interop (Bilateral) |
+| **Unibo-BP** | TCP, UART, QUIC | TCPCLv3, UARTCL-COBS (Native CLA), QUICCL compatible | Full Interop (Bilateral) |
+| **μD3TN** | TCP, UDP | TCPCLv4 (RFC 9174), mTCPCL, Framed UDP (Draft-04) | Full Interop (Bilateral) |
+| **picoD3TN** | Minimal TCP, UDP | Minimal TCP (mTCP), Draft-04 UDPCL | Full Interop (Bilateral) |
+| **hardy (Python BPv7)** | TCP, UDP | TCPCLv4, TCPCLv3, RFC 7122 UDPCL | Full Interop (Bilateral) |
+| **HDTN** | High-Rate TCP | TCPCLv4, mTCP / STCP | Full Interop (Bilateral) |
+| **DTNME / IBR-DTN** | TCP, UDP | TCPCLv3 (SDNV), UDPCL RFC 7122 | Full Interop (Bilateral) |
+| **DTNsuite** | Unified API | dtnchat (Type 't' text), dtnperf (24B Binary Header) | Full Interop (`muon-chat`, `muon-perf`) |
+
+### 2. Polymorphic Dialect Autonegotiation
+- **TCPCL Engine**: Detects inbound stream headers transparently:
+  - RFC 9174 Contact Header (`dtn!` + `0x04`) -> Engages `TcpclV4Dialect` with `SESS_INIT`.
+  - RFC 7242 Contact Header (`dtn!` + `0x03`) -> Engages `TcpclV3Dialect` with SDNV lengths.
+  - Raw 4-byte Big-Endian Length Prefix -> Engages `MtcpDialect` (mTCPCL / STCP zero-overhead).
+- **UDPCL Engine**:
+  - RFC 7122 Raw BPv7 bundle datagrams (CBOR array `0x88`/`0x89`) and 0-byte keepalives.
+  - IETF Draft-04 framed datagrams with `[Type | Flags | SeqNo]` and heartbeat keepalives.
+
+### 3. Security Extensions (TLS 1.3 / DTLS / mTLS)
+- Low-overhead TLS 1.3 socket wrapper supporting TCPCLv4 Contact Header TLS upgrade (RFC 9174 §5).
+- Application-Layer Protocol Negotiation (ALPN) advertising `tcpclv4` and `dtn`.
+- Mandatory mutual client authentication (mTLS) with cryptographically enforced certificate rejection.
+
+### 4. Unibo-BP UARTCL-COBS Convergence Layer
+- Full native implementation of `UARTCL-COBS` in Unibo-BP (`interoperability-references/unibo-bp/src/cla/include/cla/uartcla/`).
+- Consistent Overhead Byte Stuffing (COBS), CRC-16 CCITT, and standalone IPC daemon `unibo-bp-uartcl-cobs`.
+- Achieves parity between Unibo-BP and NASA/JPL IONe for direct serial microcontroller bridging.
+
+### 5. muON Native POSIX/Windows Daemon & CLI
+`muon_node` is a fully featured standalone router and diagnostic tool:
+```bash
+# Build native standalone node
+g++ -std=c++17 -Wall -Wextra -D TARGET_NATIVE -D GGG_TARGET_NATIVE -D MUON_ENABLE_TLS \
+    -I include -I ../ggg/include -I ../ggg/lib/system_bus/include -I ../ggg/lib/hal_ram_storage/include \
+    -I lib/bpa/include -I lib/clm/include -I lib/net_socket/include -I lib/routing/include \
+    -I lib/security/include -I lib/tcpcl/include -I lib/udpcl/include -I lib/unified_api/include \
+    -I src/tools src/tools/muon_node.cpp lib/bpa/src/*.cpp lib/clm/src/*.cpp lib/net_socket/src/*.cpp \
+    lib/routing/src/*.cpp lib/security/src/*.cpp lib/tcpcl/src/*.cpp lib/udpcl/src/*.cpp \
+    lib/unified_api/src/*.cpp ../ggg/lib/system_bus/src/*.cpp ../ggg/lib/hal_ram_storage/src/*.cpp \
+    -lws2_32 -lssl -lcrypto -o muon_node.exe
+
+# Run interactive DTNchat session
+./muon_node.exe --eid ipn:1.0 --chat --peer ipn:2.1
+
+# Run benchmark server
+./muon_node.exe --eid ipn:2.0 --perf-server
+
+# Run benchmark client sending 100 bundles of 2048 bytes
+./muon_node.exe --eid ipn:1.0 --perf-client ipn:2.0 100 2048
+```
+
+### 6. Interactive & Agnostic Testbed Suite
+Run the container test runner to execute the full interoperability suite:
+```bash
+python testbeds/universal_interop/run_universal_interop.py --all
+```
 
 ---
 

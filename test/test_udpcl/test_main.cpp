@@ -24,6 +24,8 @@
 #include <muon/net/UdpSocket.h>
 #include <muon/udpcl/IUdpDialect.h>
 #include <muon/udpcl/Rfc7122Dialect.h>
+#include <muon/udpcl/Draft04Dialect.h>
+#include <muon/udpcl/UdpclAutoNegotiator.h>
 #include <muon/udpcl/UdpConvergenceLayer.h>
 
 using namespace ggg::system;
@@ -295,6 +297,63 @@ void test_udpcl_auto_peer_discovery(void) {
     clReceiver.close();
 }
 
+/**
+ * @brief Test Draft-04 framed UDP format and parse.
+ */
+void test_draft04_bundle_format_and_parse(void) {
+    Draft04Dialect dialect;
+    
+    // Test keepalive
+    uint8_t kaBuf[16];
+    size_t kaLen = dialect.makeKeepalive(kaBuf, sizeof(kaBuf));
+    TEST_ASSERT_EQUAL(4, kaLen);
+    TEST_ASSERT_EQUAL_HEX8(Draft04Dialect::TYPE_PING, kaBuf[0]);
+    TEST_ASSERT_TRUE(dialect.isKeepalive(kaBuf, kaLen));
+
+    // Test format bundle
+    const uint8_t rawPayload[] = { 0x01, 0x02, 0x03, 0x04 };
+    StorageHandle_t hTx = s_storageA.beginWrite();
+    s_storageA.writeData(hTx, rawPayload, sizeof(rawPayload));
+    s_storageA.commitWrite(hTx);
+
+    uint8_t txBuf[64];
+    int txLen = dialect.formatBundle(&s_storageA, hTx, txBuf, sizeof(txBuf));
+    TEST_ASSERT_EQUAL(4 + sizeof(rawPayload), txLen);
+    TEST_ASSERT_EQUAL_HEX8(Draft04Dialect::TYPE_DATA, txBuf[0]);
+
+    // Test parse bundle
+    StorageHandle_t hRx = GGG_INVALID_HANDLE;
+    int parsedLen = dialect.parseBundle(txBuf, txLen, &s_storageB, hRx);
+    TEST_ASSERT_EQUAL(sizeof(rawPayload), parsedLen);
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, hRx);
+    TEST_ASSERT_EQUAL(sizeof(rawPayload), s_storageB.getSize(hRx));
+
+    uint8_t readBack[16];
+    s_storageB.readData(hRx, 0, readBack, sizeof(rawPayload));
+    TEST_ASSERT_EQUAL_MEMORY(rawPayload, readBack, sizeof(rawPayload));
+}
+
+/**
+ * @brief Test UdpclAutoNegotiator distinguishing RFC 7122 and Draft-04 packets.
+ */
+void test_udpcl_autonegotiation(void) {
+    UdpclAutoNegotiator negotiator;
+
+    // 1. Give it an RFC 7122 bundle
+    const uint8_t rfcPayload[] = { 0x07, 0x88, 0x01, 0x02 }; // Starts with 0x07
+    StorageHandle_t hRx1 = GGG_INVALID_HANDLE;
+    int res1 = negotiator.parseBundle(rfcPayload, sizeof(rfcPayload), &s_storageB, hRx1);
+    TEST_ASSERT_EQUAL(sizeof(rfcPayload), res1);
+    TEST_ASSERT_EQUAL((int)UdpDialectType::RFC7122, (int)negotiator.getType());
+
+    // 2. Give it a Draft-04 framed packet
+    const uint8_t draftFrame[] = { Draft04Dialect::TYPE_DATA, 0x00, 0x00, 0x01, 0x99, 0x88 };
+    StorageHandle_t hRx2 = GGG_INVALID_HANDLE;
+    int res2 = negotiator.parseBundle(draftFrame, sizeof(draftFrame), &s_storageB, hRx2);
+    TEST_ASSERT_EQUAL(2, res2); // payload is 2 bytes
+    TEST_ASSERT_EQUAL((int)UdpDialectType::DRAFT_04, (int)negotiator.getType());
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -303,6 +362,8 @@ int main(void) {
     RUN_TEST(test_udpcl_loopback_transmission);
     RUN_TEST(test_udpcl_keepalive_timing_and_discard);
     RUN_TEST(test_udpcl_auto_peer_discovery);
+    RUN_TEST(test_draft04_bundle_format_and_parse);
+    RUN_TEST(test_udpcl_autonegotiation);
 
     return UNITY_END();
 }

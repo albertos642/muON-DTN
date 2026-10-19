@@ -21,4 +21,11 @@ compile_commands.json
 *~
 .DS_Store
 Thumbs.db
-
+# Build Artifacts
+*.exe
+*.elf
+*.bin
+*.o
+*.a
+__pycache__/
+*.pyc

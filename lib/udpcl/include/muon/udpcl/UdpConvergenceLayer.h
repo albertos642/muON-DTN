@@ -22,6 +22,8 @@
 #include <muon/net/UdpSocket.h>
 #include <muon/udpcl/IUdpDialect.h>
 #include <muon/udpcl/Rfc7122Dialect.h>
+#include <muon/udpcl/Draft04Dialect.h>
+#include <muon/udpcl/UdpclAutoNegotiator.h>
 
 #if defined(__has_include)
 #if __has_include("autoconf.h")
@@ -44,8 +46,8 @@ typedef uint32_t (*UdpTimeProviderFn)();
 
 /**
  * @brief UDP Convergence Layer Adapter.
- * Encapsulates BPv7 bundles in UDP datagrams per RFC 7122.
- * Zero-malloc, non-blocking I/O, polymorphic dialect architecture.
+ * Encapsulates BPv7 bundles in UDP datagrams per RFC 7122 / Draft-04.
+ * Zero-malloc, non-blocking I/O, polymorphic dialect architecture with autonegotiation.
  */
 class UdpConvergenceLayer : public clm::IConvergenceLayer {
 public:
@@ -58,7 +60,7 @@ private:
     net::UdpSocket _internalSocket;
     net::UdpSocket* _socket;
 
-    Rfc7122Dialect _defaultDialect;
+    UdpclAutoNegotiator _defaultDialect;
     IUdpDialect* _dialect;
 
     char _remoteIp[32];

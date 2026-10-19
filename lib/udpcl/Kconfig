@@ -48,4 +48,29 @@ config MUON_UDPCL_AUTO_PEER_DISCOVERY
     help
       Automatically updates remote destination IP and port from incoming datagrams.
 
+menu "UDPCL Dialects & Autonegotiation"
+
+config MUON_UDPCL_AUTONEGOTIATION
+    bool "Enable UDPCL Dual-Dialect Autonegotiation"
+    default y
+    help
+      Automatically inspects inbound datagrams to distinguish between RFC 7122
+      raw CBOR arrays and IETF Draft-04 framed datagrams.
+
+config MUON_UDPCL_DIALECT_RFC7122
+    bool "Support RFC 7122 Raw BPv7"
+    default y
+    help
+      Standard datagram format transmitting raw BPv7 CBOR payloads directly
+      with 0-byte keepalives. Used by NASA/JPL IONe, hardy, and DTNME.
+
+config MUON_UDPCL_DIALECT_DRAFT04
+    bool "Support IETF Draft-04 Framed UDPCL"
+    default y
+    help
+      Structured framed UDPCL datagrams with [Type | Flags | SeqNo] and heartbeat keepalives.
+      Used by μD3TN and picoD3TN.
+
+endmenu
+
 endif # MUON_UDPCL_ENABLED
