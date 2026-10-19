@@ -34,6 +34,13 @@ menu "muON Application Settings"
             bool "Node B: Gateway / Relay (Waveshare ESP32-S3-LR1121: EID ipn:2.1)"
             depends on BOARD_WAVESHARE_ESP32S3_LR1121 || CHIP_ESP32S3 || BOARD_CUSTOM
 
+        config MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+            bool "SuperGateway: Unified Node B+C (ESP32-S3: LoRa + UDPCL + TCPCLv4, EID ipn:2.1)"
+            depends on BOARD_WAVESHARE_ESP32S3_LR1121 || CHIP_ESP32S3 || BOARD_CUSTOM
+            select MUON_WIFI_ENABLED
+            select MUON_UDPCL_ENABLED
+            select MUON_TCPCL_ENABLED
+
         config MUON_NODE_ROLE_CUSTOM
             bool "Custom / User-Defined Node Profile"
     endchoice
@@ -41,13 +48,13 @@ menu "muON Application Settings"
     config MUON_LOCAL_NODE_ID
         int "Local Node Number"
         default 1 if MUON_NODE_ROLE_A
-        default 2 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY
+        default 2 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY || MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
         default 1
 
     config MUON_REMOTE_NODE_ID
         int "Remote Destination Node Number"
         default 2 if MUON_NODE_ROLE_A
-        default 1 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY
+        default 1 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY || MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
         default 2
 endmenu
 
@@ -57,6 +64,10 @@ menu "muON Network Layer"
     orsource "lib/routing/Kconfig"
     orsource "lib/lora_cl/Kconfig"
     orsource "lib/uart_cobs_cl/Kconfig"
+    orsource "lib/net_socket/Kconfig"
+    orsource "lib/udpcl/Kconfig"
+    orsource "lib/tcpcl/Kconfig"
+    orsource "lib/wifi_manager/Kconfig"
 endmenu
 
 menu "muON Storage Backend Configuration"

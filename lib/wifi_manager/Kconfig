@@ -1,0 +1,37 @@
+# @file Kconfig
+# @brief Configuration options for Wi-Fi Station Manager on ESP32.
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_WIFI_ENABLED
+    bool "ESP32 Wi-Fi Station Manager"
+    default y
+    depends on CHIP_ESP32S3 || BOARD_WAVESHARE_ESP32S3_LR1121 || GGG_PLATFORM_ESP_IDF
+    select MUON_NET_SOCKETS
+    help
+      Enables automatic Wi-Fi Station connection for IP convergence layers (UDPCL, TCPCL).
+
+if MUON_WIFI_ENABLED
+
+config MUON_WIFI_SSID
+    string "Wi-Fi Network SSID"
+    default "GGG"
+    help
+      Service Set Identifier of target Wi-Fi access point.
+
+config MUON_WIFI_PASSWORD
+    string "Wi-Fi WPA2/WPA3 Password"
+    default "22novembre1997@"
+    help
+      Pre-shared key / password for Wi-Fi authentication.
+
+config MUON_WIFI_MAX_RETRY
+    int "Maximum Wi-Fi Reconnection Retries"
+    default 10
+    range 1 50
+    help
+      Number of reconnection attempts before entering backoff.
+
+endif # MUON_WIFI_ENABLED

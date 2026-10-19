@@ -1,0 +1,112 @@
+/**
+ * @file UdpConvergenceLayer.h
+ * @brief UDP Convergence Layer implementing RFC 7122 with polymorphic dialect support.
+ *
+ * @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+ * @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+ * @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+ */
+
+#ifndef MUON_UDPCL_UDP_CONVERGENCE_LAYER_H
+#define MUON_UDPCL_UDP_CONVERGENCE_LAYER_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#include <muon/clm/IConvergenceLayer.h>
+#include <muon/bpa/MuonEvents.h>
+#include <ggg/system/SystemBus.h>
+#include <ggg/hal/IStorage.h>
+
+#include <muon/net/UdpSocket.h>
+#include <muon/udpcl/IUdpDialect.h>
+#include <muon/udpcl/Rfc7122Dialect.h>
+
+#if defined(__has_include)
+#if __has_include("autoconf.h")
+#include "autoconf.h"
+#endif
+#endif
+
+#ifndef CONFIG_MUON_UDPCL_PORT
+#define CONFIG_MUON_UDPCL_PORT 4556
+#endif
+
+#ifndef CONFIG_MUON_UDPCL_KEEPALIVE_INTERVAL_SEC
+#define CONFIG_MUON_UDPCL_KEEPALIVE_INTERVAL_SEC 15
+#endif
+
+namespace muon {
+namespace udpcl {
+
+typedef uint32_t (*UdpTimeProviderFn)();
+
+/**
+ * @brief UDP Convergence Layer Adapter.
+ * Encapsulates BPv7 bundles in UDP datagrams per RFC 7122.
+ * Zero-malloc, non-blocking I/O, polymorphic dialect architecture.
+ */
+class UdpConvergenceLayer : public clm::IConvergenceLayer {
+public:
+    static constexpr size_t MTU_BUFFER_SIZE = 1500;
+
+private:
+    uint8_t _linkId;
+    ggg::hal::IStorage* _storage;
+
+    net::UdpSocket _internalSocket;
+    net::UdpSocket* _socket;
+
+    Rfc7122Dialect _defaultDialect;
+    IUdpDialect* _dialect;
+
+    char _remoteIp[32];
+    uint16_t _remotePort;
+    bool _autoPeerDiscovery;
+
+    uint32_t _keepaliveIntervalMs;
+    uint32_t _lastTxTimeMs;
+
+    UdpTimeProviderFn _timeProvider;
+    uint32_t _internalTickMs;
+
+    uint8_t _txBuffer[MTU_BUFFER_SIZE];
+    uint8_t _rxBuffer[MTU_BUFFER_SIZE];
+
+    uint32_t getNowMs();
+    void sendKeepalive();
+
+public:
+    UdpConvergenceLayer(uint8_t linkId,
+                        ggg::hal::IStorage* storage,
+                        net::UdpSocket* customSocket = nullptr,
+                        IUdpDialect* customDialect = nullptr);
+
+    uint8_t getLinkId() const override {
+        return _linkId;
+    }
+
+    bool begin(uint16_t localPort = CONFIG_MUON_UDPCL_PORT,
+               const char* remoteIp = nullptr,
+               uint16_t remotePort = CONFIG_MUON_UDPCL_PORT);
+
+    void close();
+
+    void setRemotePeer(const char* remoteIp, uint16_t remotePort);
+    const char* getRemoteIp() const { return _remoteIp; }
+    uint16_t getRemotePort() const { return _remotePort; }
+
+    void setKeepaliveIntervalSec(uint32_t seconds);
+    void setAutoPeerDiscovery(bool enabled) { _autoPeerDiscovery = enabled; }
+    void setTimeProvider(UdpTimeProviderFn fn) { _timeProvider = fn; }
+    void setDialect(IUdpDialect* dialect);
+
+    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) override;
+    void tick() override;
+};
+
+} // namespace udpcl
+} // namespace muon
+
+#endif // MUON_UDPCL_UDP_CONVERGENCE_LAYER_H

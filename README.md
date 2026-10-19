@@ -32,22 +32,36 @@ muON-DTN operates as an application-level protocol stack executing atop the modu
 +----------------------------------------------------v--------------------+
 |                       Static Routing Engine                             |
 |  - O(1) IPN Destination-to-Link Lookup Table                           |
-|  - Default Gateway Fallback & Local Delivery Resolution                 |
-+----------------------------------------------------+--------------------+
-                                                     |
-+----------------------------------------------------v--------------------+
-|                  Convergence Layer Manager (CLM)                        |
-|  - Link Dispatcher and Registration Interface (IConvergenceLayer)      |
-+--------------------------+------------------------------+---------------+
-                           |                              |
-+--------------------------v---------------+  +-----------v---------------+
-|        LoRa Convergence Layer            |  |    UART-COBS Conv. Layer  |
-|  - Bitwise Polymorphic Headers           |  |  - COBS Stream Framer     |
-|  - Multi-Segmentation (up to 256 segs)   |  |  - CRC-16 CCITT-FALSE     |
-|  - Service Classes (Unreliable/Notified) |  |  - Stream-to-Storage with |
-|  - ETSI 1% EU868 Duty Cycle Token Bucket |  |    Atomic Rollback        |
-|  - Zero-Malloc RadioLib Driver           |  +---------------------------+
-+------------------------------------------+
++---------------------------------------------------------------------------------------+
+|                              Application Layer / Sensors                              |
+|           (ipn:1.1 Telemetry Producer / ipn:2.1 Gateway / ipn:3.1 Linux Sink)         |
++------------------------------------------+--------------------------------------------+
+                                           |
++------------------------------------------v--------------------------------------------+
+|                        Bundle Protocol Agent (BPA - RFC 9171)                         |
+|  - In-Stream CBOR Serializer / Deserializer (RFC 8949)                                |
+|  - Storage-Centric Data Path (StorageHandle_t Zero-Copy Transfers)                    |
+|  - Static O(1) Metadata & Custody Table (Lifetime, Priorities, Retries)               |
++------------------------------------------+--------------------------------------------+
+                                           |
++------------------------------------------v--------------------------------------------+
+|                          Static / Dynamic Routing Engine                              |
+|  - O(1) IPN Destination-to-Link Hash Map Lookup Table                                 |
+|  - Default Gateway Fallback & Local Delivery Resolution                               |
++------------------------------------------+--------------------------------------------+
+                                           |
++------------------------------------------v--------------------------------------------+
+|                     Convergence Layer Manager (CLM) - Multi-Link                       |
+|  - Multi-Link Dispatcher & Concurrent Physical Interface Abstraction                  |
++--------------------+--------------------+---------------------+-----------------------+
+                     |                    |                     |
++--------------------v----+  +------------v-------+  +----------v---------+  +----------v---------+
+| LoRa CL (868MHz)        |  | UART-COBS CL       |  | UDPCL (RFC 7122)   |  | TCPCLv4 (RFC 9174) |
+| - Bitwise Polymorphic Hdr| | - COBS Stream Framer| | - Wire Datagrams   |  | - 'dtn!' v4 Header |
+| - Stop-and-Wait ACK     |  | - CRC-16 CCITT     |  | - Zero-Copy Socket |  | - SESS_INIT Negot. |
+| - 1% Duty Cycle Bucket  |  | - Stream-to-Storage|  | - Reverse Auto-Peer|  | - Keepalive Engine |
+| - SX1276 / LR1121 Modems|  |   Atomic Rollback  |  | - Port 4556 Bind   |  | - Port 4556 Listen |
++-------------------------+  +--------------------+  +--------------------+  +--------------------+
 ```
 
 ### 1. Bundle Protocol Agent (BPA) & Stream-Based CBOR Engine
@@ -56,7 +70,7 @@ muON-DTN operates as an application-level protocol stack executing atop the modu
 - **RFC 8949 Stream Deserialization**: The CBOR engine inspects and decodes the BPv7 Primary Block (Destination EID, Source EID, Report-to EID, Creation Timestamp, Lifetime, and Extension Blocks) on the fly, immediately committing metadata and halting parsing at the boundary of the payload block without allocating RAM.
 - **Static Metadata Table**: Manages active bundles in a fixed-size array (`BundleMetadataTable`), tracking hop limits, custody state, retransmission counts, and expiration without dynamic allocation.
 
-### 2. Static Routing Engine
+### 2. Static / Multi-Link Routing Engine
 
 - Provides $O(1)$ routing table lookups translating destination node numbers (in the `ipn:node.service` scheme) to Convergence Layer link adapters.
 - Configurable default gateway routes handle non-local endpoints, while loopback detection routes locally addressed bundles directly to the local application delivery pipeline.
@@ -78,8 +92,8 @@ muON-DTN operates as an application-level protocol stack executing atop the modu
 - **ETSI EN 300 220 1% EU868 Duty Cycle Token Bucket**:
   - Continuous duty cycle monitoring enforcing the 1% hourly transmission budget (36,000 ms per 3,600 s) on the 868.1 MHz ISM band.
   - Analytical Time-on-Air (ToA) model factoring in Spreading Factor (SF7-SF12), Bandwidth (125/250/500 kHz), Coding Rate (4/5-4/8), and explicit preamble lengths.
-- **Zero-Malloc RadioLib Driver**:
-  - Embeds Semtech radio abstractions (`SX1276`, `SX1278`, `SX1272`, `SX1262`) directly as class members, avoiding dynamic heap allocation.
+- **Zero-Malloc Radio Drivers**:
+  - Full hardware support for Semtech `SX1276` (RFM95W) and third-generation `LR1121` (with integrated TCXO and active RF front-end switch).
 
 ### 5. UART-COBS Convergence Layer (`uart_cobs_cl`)
 
@@ -89,6 +103,18 @@ muON-DTN operates as an application-level protocol stack executing atop the modu
   - Incoming serial stream bytes are decoded from COBS directly into `IStorage` via transactional `beginWrite`.
   - If the computed CRC matches the frame trailer upon encountering a delimiter, `commitWrite` finalizes the bundle and triggers `MUON_EVT_RX_READY`.
   - If framing errors, buffer overruns, or CRC mismatches occur, `abortWrite` is executed immediately, discarding partial fragments and guaranteeing zero memory leaks.
+
+### 6. UDP Convergence Layer (`udp_cl` - RFC 7122)
+
+- **Standard Datagram Convergence**: Implements standard BPv7 UDP convergence layer on UDP port `4556`.
+- **Zero-Copy Ingress**: Ingests bundles directly from non-blocking sockets, verifies BPv7 magic version, and feeds the BPA stream parser.
+- **Reverse Auto-Peer Discovery**: Dynamically resolves and caches peer return routes or supports static peer addressing.
+
+### 7. TCP Convergence Layer Version 4 (`tcpcl` - RFC 9174)
+
+- **Standard Contact Header**: Negotiates magic `dtn!`, version 4, and flags on TCP port `4556`.
+- **SESS_INIT Negotiation**: Dynamic negotiation of Keepalive intervals, Segment MRU, Transfer MRU, and Node ID URIs (`ipn:node.service`).
+- **Polymorphic Dialect Architecture**: Decouples the TCP framing state machine from the protocol dialect, enabling seamless autonegotiation across legacy (TCPCLv3, mTCPCL) and next-generation DTN standards.
 
 ---
 
@@ -145,13 +171,27 @@ dtn_workspace/
 
 ### Step 2: Verification of Native Unit Tests
 
-Before flashing physical hardware, execute the automated desktop test suite to verify the protocol state machines, CBOR encoding, and mock modem reassembly:
+Before flashing physical hardware, execute the automated desktop test suite to verify the protocol state machines, CBOR encoding, UDPCL datagrams, TCPCLv4 RFC 9174 state machine, and mock modem reassembly:
 
 ```bash
 pio test -e native
 ```
 
-All 32 test cases across `test_bpa`, `test_clm_routing`, `test_convergence_layers`, and `test_integration` should report `[PASSED]`.
+All 72 test cases across `test_app_plugins`, `test_bpa`, `test_clm_routing`, `test_convergence_layers`, `test_integration`, `test_ione_interop`, `test_tcpcl`, and `test_udpcl` should report `[PASSED]` with 100% success rate.
+
+---
+
+## Experimental Reproduction Guides & Testbed Specifications
+
+muON-DTN includes three standardized, academic-grade experimental reproduction guides:
+
+| Guide | Focus & Architecture | Nodes & Hardware | Convergence Layers Tested |
+| :--- | :--- | :--- | :--- |
+| [experiment.md](file:///d:/Programmazione/workspace_muON_refactoring/muON-DTN/experiment.md) | **v1 Homogeneous LoRa Testbed** | 2x Adafruit Feather M0 (SAMD21 + SX1276) | LoRaCL (868.1 MHz, SF7, BW 125kHz) |
+| [experiment_2.md](file:///d:/Programmazione/workspace_muON_refactoring/muON-DTN/experiment_2.md) | **v2 Heterogeneous Gateway Testbed** | Feather M0 (SX1276) + ESP32-S3 (LR1121) + Linux PC | LoRaCL (LR1121) <===> UARTCL-COBS (115200) |
+| [experiment_v3.md](file:///d:/Programmazione/workspace_muON_refactoring/muON-DTN/experiment_v3.md) | **v3 Multi-Convergence SuperGateway** | Feather M0 (SX1276) + ESP32-S3 (LR1121) + Linux IONe | LoRaCL <===> UDPCL (RFC 7122) & TCPCLv4 (RFC 9174) |
+
+For full automated test scripts and configuration files for the SuperGateway testbed, see [`testbeds/supergateway_esp32s3/`](file:///d:/Programmazione/workspace_muON_refactoring/muON-DTN/testbeds/supergateway_esp32s3/README.md).
 
 ---
 

@@ -1,0 +1,13 @@
+# node_gateway.ipnrc
+# IPN Routing Configuration for IONe Gateway Node 3
+# Node 2 (muON Gateway / Relay) is directly connected via UARTCL-COBS.
+# Node 1 (muON Sensor / Actuator) is reached via Node 2.
+
+# Egress plan for Node 2 (muON SuperGateway): direct IP link via UDPCL
+a plan 2 udp/10.1.73.57:4556
+
+# Static exit for Node 1 (muON Node A): forwarded via Node 2 gateway
+a exit 1 1 ipn:2.0
+
+# Egress plan for IPNSIG Pilot Network Node 268484800 (forwarded via TCPCL backhaul)
+a plan 268484800 tcp/158.174.147.110:4557

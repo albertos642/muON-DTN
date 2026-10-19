@@ -1,0 +1,59 @@
+# @file Kconfig
+# @brief Configuration options for TCP Convergence Layer v4 (RFC 9174).
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_TCPCL_ENABLED
+    bool "TCP Convergence Layer v4 (RFC 9174)"
+    default y
+    select MUON_NET_SOCKETS
+    help
+      Enables the TCP Convergence Layer Adapter conforming to IETF RFC 9174.
+
+if MUON_TCPCL_ENABLED
+
+config MUON_TCPCL_PORT
+    int "TCPCL Local Listening Port"
+    default 4556
+    range 1024 65535
+    help
+      Standard IANA assigned port for DTN bundle transport over TCP is 4556.
+
+config MUON_TCPCL_PEER_IP
+    string "TCPCL Remote Peer IPv4 Address"
+    default "10.0.0.20"
+    help
+      IPv4 destination address for outgoing TCPCL sessions.
+
+config MUON_TCPCL_PEER_PORT
+    int "TCPCL Remote Peer TCP Port"
+    default 4556
+    range 1024 65535
+    help
+      Remote destination TCP port (default 4556).
+
+config MUON_TCPCL_KEEPALIVE_INTERVAL_SEC
+    int "TCPCL Keep-Alive Interval (seconds)"
+    default 30
+    range 0 600
+    help
+      RFC 9174 Section 5.1.1 recommends keep-alive no shorter than 30 seconds for shared networks.
+      Set to 0 to disable keep-alive.
+
+config MUON_TCPCL_SEGMENT_MRU
+    int "TCPCL Segment Maximum Receive Unit (bytes)"
+    default 2048
+    range 512 65535
+    help
+      Maximum segment payload size accepted from peers.
+
+config MUON_TCPCL_TRANSFER_MRU
+    int "TCPCL Transfer Maximum Receive Unit (bytes)"
+    default 65536
+    range 1024 1048576
+    help
+      Maximum total bundle size accepted in a single transfer.
+
+endif # MUON_TCPCL_ENABLED

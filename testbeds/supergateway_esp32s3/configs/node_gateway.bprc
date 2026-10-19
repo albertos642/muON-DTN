@@ -1,0 +1,28 @@
+# node_gateway.bprc
+# BPv7 Configuration for IONe Gateway Node 3
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+
+# Local endpoints hosted on Node 3
+a endpoint ipn:3.0 q
+a endpoint ipn:3.1 q
+a endpoint ipn:3.2 q
+
+# Declare protocols: nominal MTU 1400, frame overhead 100
+a protocol udp 1400 100
+a protocol tcp 1400 100
+
+# UDP Convergence Layer for SuperGateway
+a induct udp 0.0.0.0:4556 'udpcli 0.0.0.0:4556'
+a outduct udp 10.1.73.57:4556 'udpclo 10.1.73.57:4556'
+
+# TCP Convergence Layer
+a induct tcp 0.0.0.0:4557 'tcpcli 0.0.0.0:4557'
+a outduct tcp 127.0.0.1:4557 'tcpclo 127.0.0.1:4557'
+a outduct tcp 158.174.147.110:4557 'tcpclo 158.174.147.110:4557'
+
+s
+
+# Enable BP activity watching (official ION characters: y=accepted upon arrival, z=delivered to local app, a=queued for forwarding, b=queued for tx, c=tx done, ~=discarded, !=expired)
+w 1
+

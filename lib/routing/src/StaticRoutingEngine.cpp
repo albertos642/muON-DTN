@@ -1,6 +1,6 @@
 /**
  * @file StaticRoutingEngine.cpp
- * @brief Implementation of static routing table lookups and route management.
+ * @brief Implementation of static routing table lookups, range routing, and Kconfig integration.
  *
  * @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
  * @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
@@ -24,7 +24,8 @@ StaticRoutingEngine::StaticRoutingEngine()
 
 void StaticRoutingEngine::clear() {
     for (size_t i = 0; i < MAX_ROUTES; ++i) {
-        _routes[i].destinationNode = 0;
+        _routes[i].minNode = 0;
+        _routes[i].maxNode = 0;
         _routes[i].targetLinkId = 0;
         _routes[i].isActive = false;
     }
@@ -38,9 +39,19 @@ void StaticRoutingEngine::setLocalEndpoint(const bpa::IpnEndpointId& localEid) {
 }
 
 bool StaticRoutingEngine::addRoute(uint32_t targetNode, uint8_t linkId) {
-    // Check if an existing route towards this node already exists (update)
+    return addRangeRoute(targetNode, targetNode, linkId);
+}
+
+bool StaticRoutingEngine::addRangeRoute(uint32_t minNode, uint32_t maxNode, uint8_t linkId) {
+    if (minNode > maxNode) {
+        uint32_t temp = minNode;
+        minNode = maxNode;
+        maxNode = temp;
+    }
+
+    // Check if an existing route with the exact same range already exists (update)
     for (size_t i = 0; i < MAX_ROUTES; ++i) {
-        if (_routes[i].isActive && _routes[i].destinationNode == targetNode) {
+        if (_routes[i].isActive && _routes[i].minNode == minNode && _routes[i].maxNode == maxNode) {
             _routes[i].targetLinkId = linkId;
             return true;
         }
@@ -53,7 +64,8 @@ bool StaticRoutingEngine::addRoute(uint32_t targetNode, uint8_t linkId) {
     // Insert in first free slot
     for (size_t i = 0; i < MAX_ROUTES; ++i) {
         if (!_routes[i].isActive) {
-            _routes[i].destinationNode = targetNode;
+            _routes[i].minNode = minNode;
+            _routes[i].maxNode = maxNode;
             _routes[i].targetLinkId = linkId;
             _routes[i].isActive = true;
             _routeCount++;
@@ -64,10 +76,21 @@ bool StaticRoutingEngine::addRoute(uint32_t targetNode, uint8_t linkId) {
 }
 
 bool StaticRoutingEngine::removeRoute(uint32_t targetNode) {
+    return removeRangeRoute(targetNode, targetNode);
+}
+
+bool StaticRoutingEngine::removeRangeRoute(uint32_t minNode, uint32_t maxNode) {
+    if (minNode > maxNode) {
+        uint32_t temp = minNode;
+        minNode = maxNode;
+        maxNode = temp;
+    }
+
     for (size_t i = 0; i < MAX_ROUTES; ++i) {
-        if (_routes[i].isActive && _routes[i].destinationNode == targetNode) {
+        if (_routes[i].isActive && _routes[i].minNode == minNode && _routes[i].maxNode == maxNode) {
             _routes[i].isActive = false;
-            _routes[i].destinationNode = 0;
+            _routes[i].minNode = 0;
+            _routes[i].maxNode = 0;
             _routes[i].targetLinkId = 0;
             _routeCount--;
             return true;
@@ -84,6 +107,52 @@ void StaticRoutingEngine::setDefaultRoute(uint8_t linkId) {
 void StaticRoutingEngine::clearDefaultRoute() {
     _hasDefaultRoute = false;
     _defaultRouteLinkId = 0;
+}
+
+size_t StaticRoutingEngine::initFromKconfig() {
+    size_t loaded = 0;
+
+#if defined(CONFIG_MUON_ROUTING_HAS_DEFAULT_LINK)
+#if defined(CONFIG_MUON_ROUTING_DEFAULT_LINK_ID)
+    setDefaultRoute(CONFIG_MUON_ROUTING_DEFAULT_LINK_ID);
+#endif
+#endif
+
+#if defined(CONFIG_MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE)
+#if defined(CONFIG_MUON_ROUTING_ROUTE_1_ENABLE)
+    if (addRangeRoute(CONFIG_MUON_ROUTING_ROUTE_1_MIN_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_1_MAX_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_1_LINK_ID)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_ROUTING_ROUTE_2_ENABLE)
+    if (addRangeRoute(CONFIG_MUON_ROUTING_ROUTE_2_MIN_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_2_MAX_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_2_LINK_ID)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_ROUTING_ROUTE_3_ENABLE)
+    if (addRangeRoute(CONFIG_MUON_ROUTING_ROUTE_3_MIN_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_3_MAX_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_3_LINK_ID)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_ROUTING_ROUTE_4_ENABLE)
+    if (addRangeRoute(CONFIG_MUON_ROUTING_ROUTE_4_MIN_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_4_MAX_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_4_LINK_ID)) {
+        loaded++;
+    }
+#endif
+#endif // CONFIG_MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
+
+    return loaded;
 }
 
 RouteDecision StaticRoutingEngine::evaluate(const bpa::BundleHeader& header, uint8_t& outLinkId) {
@@ -111,11 +180,34 @@ RouteDecision StaticRoutingEngine::evaluateNode(uint32_t destinationNode, uint8_
         return RouteDecision::DELIVER_LOCAL;
     }
 
-    // Search explicit routes
+    // Pass 1: Search exact routes (minNode == maxNode == destinationNode)
     for (size_t i = 0; i < MAX_ROUTES; ++i) {
-        if (_routes[i].isActive && _routes[i].destinationNode == destinationNode) {
+        if (_routes[i].isActive &&
+            _routes[i].minNode == destinationNode &&
+            _routes[i].maxNode == destinationNode)
+        {
             outLinkId = _routes[i].targetLinkId;
-            MUON_LOG_STR("[Routing] -> Matched route: Dest Node ");
+            MUON_LOG_STR("[Routing] -> Matched exact route: Dest Node ");
+            MUON_LOG_U32(destinationNode);
+            MUON_LOG_STR(" -> Link ID ");
+            MUON_LOG_U32(outLinkId);
+            MUON_LOG_LN(" (FORWARD_DIRECT)");
+            return RouteDecision::FORWARD_DIRECT;
+        }
+    }
+
+    // Pass 2: Search range routes (minNode <= destinationNode <= maxNode)
+    for (size_t i = 0; i < MAX_ROUTES; ++i) {
+        if (_routes[i].isActive &&
+            destinationNode >= _routes[i].minNode &&
+            destinationNode <= _routes[i].maxNode)
+        {
+            outLinkId = _routes[i].targetLinkId;
+            MUON_LOG_STR("[Routing] -> Matched range route [");
+            MUON_LOG_U32(_routes[i].minNode);
+            MUON_LOG_STR("-");
+            MUON_LOG_U32(_routes[i].maxNode);
+            MUON_LOG_STR("]: Dest Node ");
             MUON_LOG_U32(destinationNode);
             MUON_LOG_STR(" -> Link ID ");
             MUON_LOG_U32(outLinkId);

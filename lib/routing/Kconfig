@@ -1,23 +1,179 @@
 # @file Kconfig
-# @brief Kconfig options for maximum static routes and default link selection.
+# @brief Kconfig options for Static and Dynamic Routing Engines.
 #
 # @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
 # @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
 # @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
 
 menuconfig MUON_ROUTING
-    bool "Static Routing Engine"
+    bool "muON Routing Subsystem"
     default y
     help
-      Enable the Static Routing Engine for IPN endpoint mapping to physical links.
+      Enable the Routing Subsystem for IPN endpoint mapping to physical links.
 
 if MUON_ROUTING
 
-config MUON_ROUTING_MAX_STATIC_ROUTES
-    int "Maximum static route table entries"
-    default 8
-    range 2 32
-    help
-      Maximum number of static routes maintained in fast O(1) table.
+menu "Static Routing Engine Settings"
+    config MUON_ROUTING_STATIC_ENABLED
+        bool "Enable Static Routing Engine"
+        default y
+        help
+          Enables deterministic O(1) table mapping node ranges to physical links.
+
+    config MUON_ROUTING_MAX_STATIC_ROUTES
+        int "Maximum static route table entries"
+        depends on MUON_ROUTING_STATIC_ENABLED
+        default 8
+        range 2 32
+        help
+          Maximum number of static routes maintained in fast O(1) table.
+
+    config MUON_ROUTING_HAS_DEFAULT_LINK
+        bool "Enable default fallback gateway route"
+        depends on MUON_ROUTING_STATIC_ENABLED
+        default y
+        help
+          Enables a fallback link ID for unrouted destination nodes.
+
+    config MUON_ROUTING_DEFAULT_LINK_ID
+        int "Default fallback gateway link ID"
+        depends on MUON_ROUTING_HAS_DEFAULT_LINK
+        default 1
+        help
+          Link ID used when no explicit route matches.
+
+    menu "Pre-configured Static Routes"
+        config MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
+            bool "Enable pre-configured static routes from Kconfig"
+            depends on MUON_ROUTING_STATIC_ENABLED
+            default y
+            help
+              Automatically loads static routes from Kconfig at startup via initFromKconfig().
+
+        if MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
+            config MUON_ROUTING_ROUTE_1_ENABLE
+                bool "Route 1: Enable"
+                default y
+            config MUON_ROUTING_ROUTE_1_MIN_NODE
+                int "Route 1: Min Node ID"
+                depends on MUON_ROUTING_ROUTE_1_ENABLE
+                default 1
+            config MUON_ROUTING_ROUTE_1_MAX_NODE
+                int "Route 1: Max Node ID"
+                depends on MUON_ROUTING_ROUTE_1_ENABLE
+                default 1
+            config MUON_ROUTING_ROUTE_1_LINK_ID
+                int "Route 1: Target Link ID"
+                depends on MUON_ROUTING_ROUTE_1_ENABLE
+                default 0
+
+            config MUON_ROUTING_ROUTE_2_ENABLE
+                bool "Route 2: Enable"
+                default y
+            config MUON_ROUTING_ROUTE_2_MIN_NODE
+                int "Route 2: Min Node ID"
+                depends on MUON_ROUTING_ROUTE_2_ENABLE
+                default 3
+            config MUON_ROUTING_ROUTE_2_MAX_NODE
+                int "Route 2: Max Node ID"
+                depends on MUON_ROUTING_ROUTE_2_ENABLE
+                default 3
+            config MUON_ROUTING_ROUTE_2_LINK_ID
+                int "Route 2: Target Link ID"
+                depends on MUON_ROUTING_ROUTE_2_ENABLE
+                default 1
+
+            config MUON_ROUTING_ROUTE_3_ENABLE
+                bool "Route 3: Enable"
+                default y
+            config MUON_ROUTING_ROUTE_3_MIN_NODE
+                int "Route 3: Min Node ID"
+                depends on MUON_ROUTING_ROUTE_3_ENABLE
+                default 268484800
+            config MUON_ROUTING_ROUTE_3_MAX_NODE
+                int "Route 3: Max Node ID"
+                depends on MUON_ROUTING_ROUTE_3_ENABLE
+                default 268484800
+            config MUON_ROUTING_ROUTE_3_LINK_ID
+                int "Route 3: Target Link ID"
+                depends on MUON_ROUTING_ROUTE_3_ENABLE
+                default 1
+
+            config MUON_ROUTING_ROUTE_4_ENABLE
+                bool "Route 4: Enable"
+                default n
+            config MUON_ROUTING_ROUTE_4_MIN_NODE
+                int "Route 4: Min Node ID"
+                depends on MUON_ROUTING_ROUTE_4_ENABLE
+                default 10
+            config MUON_ROUTING_ROUTE_4_MAX_NODE
+                int "Route 4: Max Node ID"
+                depends on MUON_ROUTING_ROUTE_4_ENABLE
+                default 50
+            config MUON_ROUTING_ROUTE_4_LINK_ID
+                int "Route 4: Target Link ID"
+                depends on MUON_ROUTING_ROUTE_4_ENABLE
+                default 2
+        endif # MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
+    endmenu
+endmenu # Static Routing Settings
+
+menu "Dynamic Routing Engine Settings"
+    config MUON_ROUTING_DYNAMIC_ENABLED
+        bool "Enable Dynamic Routing Engine"
+        default y
+        help
+          Enables opportunistic routing, peer discovery, and name resolution.
+
+    if MUON_ROUTING_DYNAMIC_ENABLED
+        config MUON_ROUTING_DYNAMIC_OPPORTUNISTIC
+            bool "Enable Opportunistic Routing"
+            default y
+            help
+              Dynamically learns routes from incoming/transit bundles (IPN-to-interface/address).
+
+        config MUON_ROUTING_OPPORTUNISTIC_MAX_ENTRIES
+            int "Maximum opportunistic route table entries"
+            depends on MUON_ROUTING_DYNAMIC_OPPORTUNISTIC
+            default 8
+            range 2 32
+
+        config MUON_ROUTING_OPPORTUNISTIC_DEFAULT_TTL_SEC
+            int "Opportunistic route TTL (seconds)"
+            depends on MUON_ROUTING_DYNAMIC_OPPORTUNISTIC
+            default 300
+            range 10 86400
+
+        config MUON_ROUTING_DYNAMIC_PEER_DISCOVERY
+            bool "Enable Peer Discovery & Liveness Tracking"
+            default y
+            help
+              Maintains an active table of discovered peers and tracks their liveness.
+
+        config MUON_ROUTING_PEER_DISCOVERY_MAX_PEERS
+            int "Maximum tracked peers in discovery table"
+            depends on MUON_ROUTING_DYNAMIC_PEER_DISCOVERY
+            default 8
+            range 2 32
+
+        config MUON_ROUTING_PEER_DISCOVERY_TIMEOUT_SEC
+            int "Peer liveness timeout (seconds)"
+            depends on MUON_ROUTING_DYNAMIC_PEER_DISCOVERY
+            default 60
+            range 5 3600
+
+        config MUON_ROUTING_DYNAMIC_NAME_RESOLUTION
+            bool "Enable DTN Name Resolution"
+            default y
+            help
+              Provides resolution of service/endpoint names to (ipn, address, protocol) tuples.
+
+        config MUON_ROUTING_NAME_RESOLUTION_MAX_ENTRIES
+            int "Maximum name resolution table entries"
+            depends on MUON_ROUTING_DYNAMIC_NAME_RESOLUTION
+            default 8
+            range 2 32
+    endif # MUON_ROUTING_DYNAMIC_ENABLED
+endmenu # Dynamic Routing Settings
 
 endif # MUON_ROUTING

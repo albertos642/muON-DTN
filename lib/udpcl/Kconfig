@@ -1,0 +1,51 @@
+# @file Kconfig
+# @brief Configuration options for UDP Convergence Layer (RFC 7122).
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_UDPCL_ENABLED
+    bool "UDP Convergence Layer (RFC 7122)"
+    default y
+    select MUON_NET_SOCKETS
+    help
+      Enables the UDP Convergence Layer Adapter conforming to IETF RFC 7122.
+
+if MUON_UDPCL_ENABLED
+
+config MUON_UDPCL_PORT
+    int "UDPCL Local Listening Port"
+    default 4556
+    range 1024 65535
+    help
+      Standard IANA assigned port for DTN bundle transport over UDP is 4556.
+
+config MUON_UDPCL_PEER_IP
+    string "UDPCL Remote Peer IPv4 Address"
+    default "10.0.0.20"
+    help
+      IPv4 destination address for outgoing UDPCL bundles (e.g. Linux PC IONe node).
+
+config MUON_UDPCL_PEER_PORT
+    int "UDPCL Remote Peer UDP Port"
+    default 4556
+    range 1024 65535
+    help
+      Remote destination UDP port (default 4556).
+
+config MUON_UDPCL_KEEPALIVE_INTERVAL_SEC
+    int "UDPCL Keep-Alive Interval (seconds)"
+    default 15
+    range 0 3600
+    help
+      RFC 7122 Section 3.4 specifies keep-alive packets containing 4 octets of zero.
+      Set to 0 to disable keep-alives (e.g. for fragile legacy peers like ION udpcli).
+
+config MUON_UDPCL_AUTO_PEER_DISCOVERY
+    bool "Enable UDPCL Auto Peer Discovery"
+    default y
+    help
+      Automatically updates remote destination IP and port from incoming datagrams.
+
+endif # MUON_UDPCL_ENABLED
