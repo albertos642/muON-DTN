@@ -1,0 +1,9 @@
+# node_268500001.ionconfig
+# Memory and SDR configuration for IONe Linux PC Node 268500001
+configFlags 1
+heapWords 500000
+heapKey -1
+logSize 2000000
+pathName '/tmp'
+wmSize 10000000
+wmAddress 0

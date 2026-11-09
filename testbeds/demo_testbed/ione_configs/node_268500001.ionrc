@@ -1,0 +1,25 @@
+# node_268500001.ionrc
+# Initialization of IONe Node 268500001
+1 268500001 node_268500001.ionconfig
+s
+
+# Local loopback contact
+a contact +0 +86400 268500001 268500001 1000000
+a range   +0 +86400 268500001 268500001 0
+
+# Contact plan for Linux IONe (268500001) <-> Node B Gateway MCU (268500003) via UARTCL-COBS
+# UART-COBS at 115200 baud provides ~11520 bytes/sec nominal throughput
+a contact +0 +86400 268500001 268500003 11520
+a contact +0 +86400 268500003 268500001 11520
+a range   +0 +86400 268500001 268500003 0
+a range   +0 +86400 268500003 268500001 0
+
+# Contact plan for Node B Gateway MCU (268500003) <-> Node A Sensor MCU (268500002) via LoRaCL
+# LoRa link nominal throughput (~1000 bytes/sec)
+a contact +0 +86400 268500003 268500002 1000
+a contact +0 +86400 268500002 268500003 1000
+a range   +0 +86400 268500003 268500002 0
+a range   +0 +86400 268500002 268500003 0
+
+m production 1000000
+m consumption 1000000

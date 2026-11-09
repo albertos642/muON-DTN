@@ -8,7 +8,7 @@
 # muON-DTN Firmware Configuration
 mainmenu "muON-DTN Firmware Configuration"
 
-menu "muON Application Settings"
+menu "muON Node Architecture & Deployment Profiles"
     config MUON_APP_VERSION
         string "muON Firmware Version"
         default "0.1.0"
@@ -20,7 +20,8 @@ menu "muON Application Settings"
         default MUON_NODE_ROLE_ESP32S3_GATEWAY if BOARD_WAVESHARE_ESP32S3_LR1121
         default MUON_NODE_ROLE_A
         help
-          Select role for node deployment.
+          Select role for node deployment. Default settings for CLAs, routing, and endpoints
+          will be initialized based on this profile, while remaining fully customizable.
 
         config MUON_NODE_ROLE_A
             bool "Node A: Sensor Source (Adafruit Feather M0: EID ipn:1.1)"
@@ -35,41 +36,61 @@ menu "muON Application Settings"
             depends on BOARD_WAVESHARE_ESP32S3_LR1121 || CHIP_ESP32S3 || BOARD_CUSTOM
 
         config MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
-            bool "SuperGateway: Unified Node B+C (ESP32-S3: LoRa + UDPCL + TCPCLv4, EID ipn:2.1)"
+            bool "SuperGateway: Unified Node B+C (ESP32-S3: LoRa + UDPCL + TCPCL, EID ipn:2.1)"
             depends on BOARD_WAVESHARE_ESP32S3_LR1121 || CHIP_ESP32S3 || BOARD_CUSTOM
-            select MUON_WIFI_ENABLED
-            select MUON_UDPCL_ENABLED
-            select MUON_TCPCL_ENABLED
 
         config MUON_NODE_ROLE_CUSTOM
             bool "Custom / User-Defined Node Profile"
     endchoice
 
     config MUON_LOCAL_NODE_ID
-        int "Local Node Number"
+        int "Local Node Number (IPN Schema)"
         default 1 if MUON_NODE_ROLE_A
         default 2 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY || MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
         default 1
+        help
+          Local node number used as source node in BPv7 IPN endpoint identifiers (e.g. ipn:2.1).
 
     config MUON_REMOTE_NODE_ID
-        int "Remote Destination Node Number"
+        int "Remote Default Destination Node Number (IPN Schema)"
         default 2 if MUON_NODE_ROLE_A
-        default 1 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY || MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default 1 if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY
+        default 268484800 if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
         default 2
+        help
+          Default destination node number for sample telemetry or default route.
 endmenu
 
-menu "muON Network Layer"
+menu "Bundle Protocol Agent (BPA) & CBOR Engine"
     orsource "lib/bpa/Kconfig"
-    orsource "lib/clm/Kconfig"
+endmenu
+
+menu "Routing & Forwarding Subsystem"
     orsource "lib/routing/Kconfig"
+endmenu
+
+menu "Convergence Layer Manager (CLM)"
+    orsource "lib/clm/Kconfig"
+endmenu
+
+menu "Convergence Layer Adapters (CLA)"
     orsource "lib/lora_cl/Kconfig"
     orsource "lib/uart_cobs_cl/Kconfig"
-    orsource "lib/net_socket/Kconfig"
     orsource "lib/udpcl/Kconfig"
     orsource "lib/tcpcl/Kconfig"
-    orsource "lib/security/Kconfig"
-    orsource "lib/unified_api/Kconfig"
+endmenu
+
+menu "IP Networking & Wi-Fi Subsystem"
+    orsource "lib/net_socket/Kconfig"
     orsource "lib/wifi_manager/Kconfig"
+endmenu
+
+menu "Cryptographic Security Extensions"
+    orsource "lib/security/Kconfig"
+endmenu
+
+menu "Unibo Unified API & DTNsuite Tools"
+    orsource "lib/unified_api/Kconfig"
 endmenu
 
 menu "muON Storage Backend Configuration"
@@ -141,6 +162,32 @@ menu "muON Application Plugins"
     orsource "plugins/*/Kconfig"
 endmenu
 
+menu "FreeRTOS Task Scheduling & Resource Allocation"
+    config MUON_CLM_TASK_STACK_SIZE
+        int "CLM Tick Task Stack Size (words on ARM / bytes on ESP32)"
+        default 4096 if ESP_PLATFORM || CHIP_ESP32S3
+        default 384
+        help
+          Stack allocation for the Convergence Layer Manager periodic tick task.
+
+    config MUON_CLM_TASK_PRIORITY
+        int "CLM Tick Task Priority"
+        default 2
+        range 1 10
+
+    config MUON_APP_TASK_STACK_SIZE
+        int "Application Task Stack Size (words on ARM / bytes on ESP32)"
+        default 4096 if ESP_PLATFORM || CHIP_ESP32S3
+        default 512
+        help
+          Stack allocation for the main application polling task.
+
+    config MUON_APP_TASK_PRIORITY
+        int "Application Task Priority"
+        default 1
+        range 1 10
+endmenu
+
 menu "muON Debug & Diagnostics Settings"
     config MUON_DEBUG
         bool "Enable muON Debug Logging"
@@ -149,6 +196,16 @@ menu "muON Debug & Diagnostics Settings"
           Enables diagnostic logging via MUON_LOG / MUON_LOGLN.
           Note: If Node B is configured with UART-COBS on Serial, logs are automatically silenced
           on Serial to prevent binary frame corruption.
+
+    config MUON_NODE_LOG_PREFIX
+        string "Fixed Node Logging Identifier Prefix"
+        default "[NODE_A]" if MUON_NODE_ROLE_A
+        default "[NODE_B]" if MUON_NODE_ROLE_B
+        default "[SUPERGW]" if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default "[muON]"
+        help
+          Prefix string prepended to each diagnostic log line emitted by the node
+          to uniquely identify the source in aggregated / multiplexed log capture.
 
     if MUON_DEBUG
         config MUON_DEBUG_USE_SERIAL1
@@ -162,5 +219,3 @@ endmenu
 
 # Include underlying GGG Core Framework configuration
 orsource "../ggg/Kconfig"
-
-

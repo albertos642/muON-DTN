@@ -15,6 +15,10 @@
 #include <muon/plugins/Bme280Plugin.h>
 #include <muon/plugins/RtcDs3231Plugin.h>
 #include <muon/plugins/LedActuatorPlugin.h>
+#include <muon/plugins/MuonDebugPlugin.h>
+#include <ggg/plugins/SerialConsolePlugin.h>
+#include <ggg/plugins/GGGDebugPlugin.h>
+#include <ggg/plugins/StatusLedPlugin.h>
 
 #include <muon/bpa/BundleAgent.h>
 #include <muon/bpa/StorageStream.h>
@@ -138,7 +142,7 @@ void test_oled_plugin_bundle_delivery_service_id() {
     SystemEvent ev = {};
     ev.type = MUON_EVT_BUNDLE_DELIVERED;
     ev.payload.u32[0] = h;
-    ev.payload.u32[1] = (1 << 16) | OLED_SERVICE_ID; // destNode=1, destService=10
+    ev.payload.u32[1] = OLED_SERVICE_ID; // destService=10
     SystemBus::getInstance().publish(ev);
     SystemBus::getInstance().dispatchOne();
 
@@ -226,7 +230,7 @@ void test_oled_plugin_cbor_bundle_delivery() {
     SystemEvent ev = {};
     ev.type = MUON_EVT_BUNDLE_DELIVERED;
     ev.payload.u32[0] = h;
-    ev.payload.u32[1] = (1 << 16) | OLED_SERVICE_ID;
+    ev.payload.u32[1] = OLED_SERVICE_ID;
     SystemBus::getInstance().publish(ev);
     SystemBus::getInstance().dispatchOne();
 
@@ -264,7 +268,7 @@ void test_oled_plugin_rtc_display_and_marquee() {
     SystemEvent ev = {};
     ev.type = MUON_EVT_BUNDLE_DELIVERED;
     ev.payload.u32[0] = h;
-    ev.payload.u32[1] = (1 << 16) | 10;
+    ev.payload.u32[1] = 10;
     SystemBus::getInstance().publish(ev);
     SystemBus::getInstance().dispatchOne();
 
@@ -481,6 +485,22 @@ void test_rtc_ds3231_ingress_bundle_sync_fallback() {
     TEST_ASSERT_TRUE(rtc.isAuthoritative());
     TEST_ASSERT_EQUAL_UINT32(bundleTimestamp, rtc.getDtnTimestamp());
     TEST_ASSERT_EQUAL_UINT(1, rtc.getSyncCount());
+
+    // Ingress bundle with timestamp prior to sanity threshold (< 820540800) must be rejected
+    MockRtcHardwareHal hal2(2000, 1, 1, 0, 0, 0);
+    hal2.setOscillatorStopped(true);
+    RtcDs3231Plugin rtcBogus(&hal2, 0x68, true, true, 1);
+    rtcBogus.begin();
+    TEST_ASSERT_FALSE(rtcBogus.isAuthoritative());
+
+    SystemEvent bogusEv = {};
+    bogusEv.type = MUON_EVT_RX_READY;
+    bogusEv.payload.u32[0] = 2;
+    bogusEv.payload.u32[1] = 500UL; // Bogus timestamp < 820540800
+    SystemBus::getInstance().publish(bogusEv);
+    SystemBus::getInstance().dispatchOne();
+    TEST_ASSERT_FALSE(rtcBogus.isAuthoritative());
+    TEST_ASSERT_EQUAL_UINT(0, rtcBogus.getSyncCount());
 }
 
 // ============================================================================
@@ -538,8 +558,9 @@ void test_led_actuator_dtn_delivery_and_consumption() {
     rxEv1.type = MUON_EVT_RX_READY;
     rxEv1.payload.u32[0] = h1;
     SystemBus::getInstance().publish(rxEv1);
-    SystemBus::getInstance().dispatchOne(); // BPA processes RX_READY and publishes BUNDLE_DELIVERED
-    SystemBus::getInstance().dispatchOne(); // Actuator handles BUNDLE_DELIVERED
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
 
     // Mismatched service: actuator should NOT toggle, bundle should remain in storage
     TEST_ASSERT_FALSE(actuator.getState());
@@ -563,8 +584,9 @@ void test_led_actuator_dtn_delivery_and_consumption() {
     rxEv2.type = MUON_EVT_RX_READY;
     rxEv2.payload.u32[0] = h2;
     SystemBus::getInstance().publish(rxEv2);
-    SystemBus::getInstance().dispatchOne(); // BPA publishes BUNDLE_DELIVERED
-    SystemBus::getInstance().dispatchOne(); // Actuator receives BUNDLE_DELIVERED
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
 
     // Matched service: actuator toggles to TRUE, and consumes bundle (clears from storage and BPA)
     TEST_ASSERT_TRUE(actuator.getState());
@@ -581,14 +603,196 @@ void test_led_actuator_dtn_delivery_and_consumption() {
     rxEv3.type = MUON_EVT_RX_READY;
     rxEv3.payload.u32[0] = h3;
     SystemBus::getInstance().publish(rxEv3);
-    SystemBus::getInstance().dispatchOne();
-    SystemBus::getInstance().dispatchOne();
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
 
     TEST_ASSERT_FALSE(actuator.getState());
     TEST_ASSERT_EQUAL_UINT32(2, actuator.getToggleCount());
     TEST_ASSERT_EQUAL_size_t(0, storage.getSize(h3));
 
     actuator.end();
+}
+
+// ============================================================================
+// 5. BME280 Multi-Destination Tabular Mapping & Decoupling Tests
+// ============================================================================
+void test_bme280_tabular_destination_mapping() {
+    RamStorage storage;
+    MockSimpleTime timeProv(842000000UL, true);
+    muon::routing::StaticRoutingEngine router;
+    BundleAgent bpa(&storage, &timeProv, &router);
+
+    MockBme280Driver driver(22.5f, 55.0f, 1012.0f);
+    Bme280Plugin sensor(&driver, &bpa, 0x76, 0x0100, 1, 268484800, 6, 1, 3600);
+    sensor.begin();
+    sensor.addDestinationMapping(2, 268500003, 10, 2, 1800);
+
+    // Trigger Code 1 -> Dest 268484800.6
+    SystemEvent ev1 = {};
+    ev1.type = 0x0100;
+    ev1.payload.u32[0] = 1;
+    SystemBus::getInstance().publish(ev1);
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
+
+    BundleMetadata meta1 = {};
+    TEST_ASSERT_TRUE(bpa.getMetadataTable().getOldest(0, meta1));
+    TEST_ASSERT_EQUAL_UINT32(268484800, meta1.destNode);
+    TEST_ASSERT_EQUAL_UINT32(6, meta1.destService);
+
+    // Trigger Code 2 -> Dest 268500003.10
+    SystemEvent ev2 = {};
+    ev2.type = 0x0100;
+    ev2.payload.u32[0] = 2;
+    SystemBus::getInstance().publish(ev2);
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
+
+    BundleMetadata meta2 = {};
+    TEST_ASSERT_TRUE(bpa.getMetadataTable().getOldest(2, meta2));
+    TEST_ASSERT_EQUAL_UINT32(268500003, meta2.destNode);
+    TEST_ASSERT_EQUAL_UINT32(10, meta2.destService);
+    TEST_ASSERT_EQUAL_UINT8(2, meta2.bpPriority);
+}
+
+void test_bme280_decoupled_data_submission() {
+    RamStorage storage;
+    MockSimpleTime timeProv(842000000UL, true);
+    muon::routing::StaticRoutingEngine router;
+    BundleAgent bpa(&storage, &timeProv, &router);
+    SystemBus::getInstance().subscribe(&bpa);
+
+    MockBme280Driver driver(25.0f, 60.0f, 1010.0f);
+    // Bme280Plugin initialized without direct BPA pointer (null)
+    Bme280Plugin sensor(&driver, nullptr, 0x76, 0x0100, 1, 268484800, 6, 1, 3600);
+    sensor.begin();
+
+    // Trigger sampling -> Bme280 emits MUON_EVT_APP_DATA_SUBMIT -> BPA receives and creates bundle
+    SystemEvent ev = {};
+    ev.type = 0x0100;
+    ev.payload.u32[0] = 1;
+    SystemBus::getInstance().publish(ev);
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
+
+    TEST_ASSERT_EQUAL_size_t(1, bpa.getMetadataTable().count());
+    BundleMetadata meta = {};
+    TEST_ASSERT_TRUE(bpa.getMetadataTable().getOldest(0, meta));
+    TEST_ASSERT_EQUAL_UINT32(268484800, meta.destNode);
+    TEST_ASSERT_EQUAL_UINT32(6, meta.destService);
+}
+
+// Mock Serial Stream for testing console plugin
+class MockTestSerialStream : public ggg::hal::ISerialStream {
+public:
+    uint8_t rxBuf[64];
+    size_t rxHead = 0;
+    size_t rxTail = 0;
+    char txBuf[512];
+    size_t txLen = 0;
+
+    void feedChar(char c) {
+        if (rxTail < sizeof(rxBuf)) {
+            rxBuf[rxTail++] = static_cast<uint8_t>(c);
+        }
+    }
+    size_t available() override { return rxTail - rxHead; }
+    int read() override { return (rxHead < rxTail) ? rxBuf[rxHead++] : -1; }
+    size_t write(uint8_t b) override {
+        if (txLen < sizeof(txBuf) - 1) {
+            txBuf[txLen++] = static_cast<char>(b);
+            txBuf[txLen] = '\0';
+            return 1;
+        }
+        return 0;
+    }
+    size_t write(const uint8_t* buffer, size_t size) override {
+        size_t written = 0;
+        for (size_t i = 0; i < size; ++i) {
+            if (write(buffer[i])) written++;
+        }
+        return written;
+    }
+    void flush() override {}
+    void flushRX() override { rxHead = rxTail = 0; }
+};
+
+// ============================================================================
+// 6. Serial Console & Diagnostic Observer Plugins Tests
+// ============================================================================
+void test_serial_console_and_debug_plugins() {
+    MockTestSerialStream stream;
+    ggg::plugins::SerialConsolePlugin console(&stream);
+    console.registerCommand('T', 0x0100, 1);
+    console.registerCommand('L', 0x0100, 2);
+    console.begin();
+
+    ggg::plugins::GGGDebugPlugin gggDebug;
+    gggDebug.begin();
+
+    muon::plugins::MuonDebugPlugin muonDebug;
+    muonDebug.begin();
+
+    // Feed 'T' to console -> triggers event 0x0100 code 1
+    stream.feedChar('T');
+    console.tick();
+
+    // Drain SystemBus
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
+
+    // Verify feedback was written to serial stream
+    TEST_ASSERT_NOT_NULL(strstr(stream.txBuf, "Command 'T' triggered"));
+    // Verify GGGDebugPlugin logged the App Trigger
+    TEST_ASSERT_NOT_NULL(strstr(stream.txBuf, "[GGG] Input Trigger: Code 1"));
+
+    // Emit MUON_EVT_RF_TELEMETRY
+    SystemEvent rfEv = {};
+    rfEv.type = muon::events::MUON_EVT_RF_TELEMETRY;
+    rfEv.source = 1;
+    rfEv.payload.u32[0] = 1;
+    int16_t rssi = -85;
+    int8_t snr = 7;
+    memcpy(&rfEv.payload.bytes[4], &rssi, sizeof(int16_t));
+    rfEv.payload.bytes[6] = static_cast<uint8_t>(snr);
+    SystemBus::getInstance().publish(rfEv);
+
+    while (SystemBus::getInstance().getPendingCount() > 0) {
+        SystemBus::getInstance().dispatchOne();
+    }
+
+    // Verify MuonDebugPlugin translated RF telemetry to log
+    TEST_ASSERT_NOT_NULL(strstr(stream.txBuf, "[muON] RF Telemetry Link 1: RSSI -85 dBm, SNR 7 dB"));
+}
+
+void test_status_led_plugin_and_arbitration() {
+    ggg::plugins::StatusLedPlugin led(13, true, 50);
+    led.begin();
+
+    TEST_ASSERT_FALSE(led.getBaseState());
+
+    // Actuator requests base state ON
+    SystemEvent reqEv = {};
+    reqEv.type = ggg::system::GGG_EVT_STATUS_LED_REQ;
+    reqEv.payload.u32[0] = 1; // ON
+    SystemBus::getInstance().publish(reqEv);
+    SystemBus::getInstance().dispatchOne();
+    TEST_ASSERT_TRUE(led.getBaseState());
+
+    // Activity pulse occurs
+    SystemEvent rxEv = {};
+    rxEv.type = muon::events::MUON_EVT_RX_READY;
+    SystemBus::getInstance().publish(rxEv);
+    SystemBus::getInstance().dispatchOne();
+
+    // Pulse finishes after tick -> base state restored
+    led.tick();
+    TEST_ASSERT_TRUE(led.getBaseState());
 }
 
 // ============================================================================
@@ -621,6 +825,14 @@ int main(int argc, char **argv) {
     // 4. LED Actuator Plugin
     RUN_TEST(test_led_actuator_lifecycle);
     RUN_TEST(test_led_actuator_dtn_delivery_and_consumption);
+
+    // 5. BME280 Multi-Destination & Decoupling
+    RUN_TEST(test_bme280_tabular_destination_mapping);
+    RUN_TEST(test_bme280_decoupled_data_submission);
+
+    // 6. Serial Console, Debug Observers & Status LED
+    RUN_TEST(test_serial_console_and_debug_plugins);
+    RUN_TEST(test_status_led_plugin_and_arbitration);
 
     return UNITY_END();
 }

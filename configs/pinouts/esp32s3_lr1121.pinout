@@ -1,0 +1,9 @@
+# ==============================================================================
+# Pinout Configuration Preset: Waveshare ESP32-S3-LR1121
+# ==============================================================================
+CONFIG_MUON_LORA_PIN_CS=10
+CONFIG_MUON_LORA_PIN_DIO9=9
+CONFIG_MUON_LORA_PIN_RESET=5
+CONFIG_MUON_LORA_PIN_BUSY=4
+CONFIG_GGG_STATUS_LED_PIN=2
+CONFIG_MUON_ACTUATOR_PIN=2

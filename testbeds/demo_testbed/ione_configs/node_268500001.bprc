@@ -1,0 +1,21 @@
+# node_268500001.bprc
+# BPv7 Configuration for IONe Node 268500001
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+
+# Local endpoints hosted on Node 268500001
+a endpoint ipn:268500001.0 q
+a endpoint ipn:268500001.1 q
+a endpoint ipn:268500001.2 q
+
+# Declare UARTCL-COBS protocol: nominal MTU 1400, frame overhead 100
+a protocol uartcobs 1400 100
+
+# Induct and Outduct pointing to the microcontroller serial device
+a induct uartcobs /dev/ttyACM0:115200 'uartcobscli /dev/ttyACM0:115200'
+a outduct uartcobs /dev/ttyACM0:115200 'uartcobsclo /dev/ttyACM0:115200'
+
+s
+
+# Enable BP activity watching (watch characters: a=acquired, d=delivered, e=expired, z=discarded, y=refused)
+w 1

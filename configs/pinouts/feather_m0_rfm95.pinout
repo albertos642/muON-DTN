@@ -1,0 +1,9 @@
+# ==============================================================================
+# Pinout Configuration Preset: Adafruit Feather M0 LoRa (RFM95 / SX1276)
+# ==============================================================================
+CONFIG_MUON_LORA_PIN_CS=8
+CONFIG_MUON_LORA_PIN_DIO0=3
+CONFIG_MUON_LORA_PIN_RESET=4
+CONFIG_GGG_STATUS_LED_PIN=13
+CONFIG_MUON_ACTUATOR_PIN=13
+CONFIG_GGG_BUTTON_PIN=5

@@ -407,7 +407,7 @@ void test_bundle_agent_rx_and_local_delivery(void) {
 
     TEST_ASSERT_EQUAL_UINT16(MUON_EVT_BUNDLE_DELIVERED, listener.lastEventType);
     TEST_ASSERT_EQUAL_UINT32(bundleHandle, listener.lastPayloadU32);
-    TEST_ASSERT_EQUAL_UINT32((5 << 16) | 1, listener.lastPayloadU32_1);
+    TEST_ASSERT_EQUAL_UINT32(1, listener.lastPayloadU32_1);
     TEST_ASSERT_NOT_NULL(agent.getMetadataTable().find(bundleHandle));
 
     // Test consuming delivered bundle

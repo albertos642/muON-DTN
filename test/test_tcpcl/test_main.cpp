@@ -332,7 +332,10 @@ void test_tcpcl_loopback_socket_e2e(void) {
     TEST_ASSERT_TRUE(clClient.transmitBundle(hTx, 0));
 
     // Tick both nodes through the handshake
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 50; i++) {
+#if !defined(_WIN32)
+        usleep(1000); // 1ms for socket kernel roundtrip on Linux
+#endif
         clServer.tick();
         clClient.tick();
         dispatchAllEvents();
@@ -507,6 +510,50 @@ void test_tcpcl_autonegotiation(void) {
     TEST_ASSERT_EQUAL(4, s_storageServer.getSize(completedH));
 }
 
+/**
+ * @brief Test TCPCL multi-peer destination routing table and dialect selection.
+ */
+void test_tcpcl_multi_peer_table(void) {
+    TcpConvergenceLayer cl(2, &s_storageClient, "ipn:2.0");
+    cl.clearPeers();
+    TEST_ASSERT_EQUAL(0, cl.getPeerCount());
+
+    // Add peer 1: Node 268484800 (IPNSIG) -> 158.174.147.110:4557 (TCPCLv3)
+    TEST_ASSERT_TRUE(cl.addPeer(268484800, 268484800, "158.174.147.110", 4557, TcpclDialectType::TCPCL_V3));
+    // Add peer 2: Node 3 (Linux PC IONe) -> 10.0.0.30:4556 (TCPCLv4)
+    TEST_ASSERT_TRUE(cl.addPeer(3, 3, "10.0.0.30", 4556, TcpclDialectType::TCPCL_V4));
+    // Add peer 3: Range 10..50 (mTCP / STCP) -> 10.0.0.50:4556
+    TEST_ASSERT_TRUE(cl.addPeer(10, 50, "10.0.0.50", 4556, TcpclDialectType::MTCP));
+    TEST_ASSERT_EQUAL(3, cl.getPeerCount());
+
+    // Lookup Node 268484800
+    const TcpPeerEntry* p1 = cl.findPeer(268484800);
+    TEST_ASSERT_NOT_NULL(p1);
+    TEST_ASSERT_EQUAL_STRING("158.174.147.110", p1->ip);
+    TEST_ASSERT_EQUAL(4557, p1->port);
+    TEST_ASSERT_EQUAL((int)TcpclDialectType::TCPCL_V3, (int)p1->dialect);
+
+    // Lookup Node 3
+    const TcpPeerEntry* p2 = cl.findPeer(3);
+    TEST_ASSERT_NOT_NULL(p2);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.30", p2->ip);
+    TEST_ASSERT_EQUAL(4556, p2->port);
+    TEST_ASSERT_EQUAL((int)TcpclDialectType::TCPCL_V4, (int)p2->dialect);
+
+    // Lookup Node 25 (inside range 10..50)
+    const TcpPeerEntry* p3 = cl.findPeer(25);
+    TEST_ASSERT_NOT_NULL(p3);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.50", p3->ip);
+    TEST_ASSERT_EQUAL((int)TcpclDialectType::MTCP, (int)p3->dialect);
+
+    // Lookup Node 999 (unconfigured)
+    TEST_ASSERT_NULL(cl.findPeer(999));
+
+    // Test Kconfig reinitialization
+    size_t loaded = cl.initFromKconfig();
+    (void)loaded;
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -519,6 +566,7 @@ int main(void) {
     RUN_TEST(test_tcpclv3_handshake_and_bundle);
     RUN_TEST(test_mtcp_bundle_transfer);
     RUN_TEST(test_tcpcl_autonegotiation);
+    RUN_TEST(test_tcpcl_multi_peer_table);
 
     return UNITY_END();
 }

@@ -354,6 +354,41 @@ void test_udpcl_autonegotiation(void) {
     TEST_ASSERT_EQUAL((int)UdpDialectType::DRAFT_04, (int)negotiator.getType());
 }
 
+/**
+ * @brief Test UDPCL multi-peer destination routing table.
+ */
+void test_udpcl_multi_peer_table(void) {
+    UdpConvergenceLayer cl(1, &s_storageA);
+    cl.clearPeers();
+    TEST_ASSERT_EQUAL(0, cl.getPeerCount());
+
+    // Add peer 1: Node 3 -> 192.168.1.100:4556 (RFC 7122)
+    TEST_ASSERT_TRUE(cl.addPeer(3, 3, "192.168.1.100", 4556, UdpDialectType::RFC7122));
+    // Add peer 2: Nodes 10..50 -> 10.0.0.50:4556 (Draft-04)
+    TEST_ASSERT_TRUE(cl.addPeer(10, 50, "10.0.0.50", 4556, UdpDialectType::DRAFT_04));
+    TEST_ASSERT_EQUAL(2, cl.getPeerCount());
+
+    // Lookup Node 3 -> should match peer 1
+    const UdpPeerEntry* p1 = cl.findPeer(3);
+    TEST_ASSERT_NOT_NULL(p1);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.100", p1->ip);
+    TEST_ASSERT_EQUAL(4556, p1->port);
+    TEST_ASSERT_EQUAL((int)UdpDialectType::RFC7122, (int)p1->dialect);
+
+    // Lookup Node 25 (inside range 10..50) -> should match peer 2
+    const UdpPeerEntry* p2 = cl.findPeer(25);
+    TEST_ASSERT_NOT_NULL(p2);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.50", p2->ip);
+    TEST_ASSERT_EQUAL((int)UdpDialectType::DRAFT_04, (int)p2->dialect);
+
+    // Lookup Node 999 (unconfigured) -> should return nullptr
+    TEST_ASSERT_NULL(cl.findPeer(999));
+
+    // Test Kconfig reinitialization
+    size_t loaded = cl.initFromKconfig();
+    (void)loaded;
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -364,6 +399,7 @@ int main(void) {
     RUN_TEST(test_udpcl_auto_peer_discovery);
     RUN_TEST(test_draft04_bundle_format_and_parse);
     RUN_TEST(test_udpcl_autonegotiation);
+    RUN_TEST(test_udpcl_multi_peer_table);
 
     return UNITY_END();
 }

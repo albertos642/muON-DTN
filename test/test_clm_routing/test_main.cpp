@@ -42,6 +42,7 @@ public:
     uint8_t lastQos;
     size_t transmitCount;
     size_t tickCount;
+    uint32_t lastDestNode;
     bool acceptTx;
 
     explicit MockConvergenceLayer(uint8_t id, bool accept = true)
@@ -50,6 +51,7 @@ public:
           lastQos(0),
           transmitCount(0),
           tickCount(0),
+          lastDestNode(0),
           acceptTx(accept)
     {
     }
@@ -58,12 +60,13 @@ public:
         return linkId;
     }
 
-    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) override {
+    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override {
         if (!acceptTx) {
             return false;
         }
         lastTransmittedHandle = bundleHandle;
         lastQos = qos;
+        lastDestNode = destNode;
         transmitCount++;
         return true;
     }

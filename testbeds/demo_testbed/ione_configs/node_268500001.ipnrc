@@ -1,0 +1,10 @@
+# node_268500001.ipnrc
+# IPN Routing Configuration for IONe Node 268500001
+# Node B (268500003) is directly connected via UARTCL-COBS.
+# Node A (268500002) is reached via Node B.
+
+# Egress plan for Node B (muON Node B Gateway MCU): direct physical link via UARTCL-COBS
+a plan 268500003 uartcobs//dev/ttyACM0:115200
+
+# Static exit for Node A (muON Node A): forwarded via Node B gateway
+a exit 268500002 268500002 ipn:268500003.0
