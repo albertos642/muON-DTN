@@ -7,7 +7,9 @@
 
 menuconfig MUON_WIFI_ENABLED
     bool "ESP32 Wi-Fi Station Manager"
-    default y
+    default y if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+    default y if CHIP_ESP32S3 || BOARD_WAVESHARE_ESP32S3_LR1121 || GGG_PLATFORM_ESP_IDF
+    default n
     depends on CHIP_ESP32S3 || BOARD_WAVESHARE_ESP32S3_LR1121 || GGG_PLATFORM_ESP_IDF
     select MUON_NET_SOCKETS
     help

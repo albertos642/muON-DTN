@@ -1,5 +1,5 @@
 # @file Kconfig
-# @brief Configuration menu for Convergence Layer Manager maximum adapters.
+# @brief Configuration menu for Convergence Layer Manager maximum adapters and link interfaces.
 #
 # @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
 # @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
@@ -18,7 +18,7 @@ config MUON_CLM_MAX_ADAPTERS
     default 4
     range 1 8
     help
-      Maximum number of active convergence layer adapters supported simultaneously.
+      Maximum number of active convergence layer adapters supported simultaneously in CLM.
 
 if HAS_DUAL_CORE
 config MUON_CLM_TICK_CORE_ID

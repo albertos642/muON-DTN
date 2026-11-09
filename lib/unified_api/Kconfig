@@ -7,7 +7,9 @@
 
 menuconfig MUON_UNIFIED_API_ENABLED
     bool "Unibo Unified API Abstraction Layer & DTNsuite Tools"
-    default y
+    default y if GGG_TARGET_NATIVE
+    default n
+    depends on GGG_TARGET_NATIVE || BOARD_CUSTOM
     help
       Enables the standardized Unibo DTN Application Programming Interface (al_socket,
       al_bundle, al_types) enabling drop-in compatibility with DTNsuite applications.

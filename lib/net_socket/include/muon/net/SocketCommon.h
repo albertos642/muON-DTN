@@ -24,7 +24,7 @@ typedef int socklen_t;
 typedef SOCKET socket_handle_t;
 #define MUON_INVALID_SOCKET INVALID_SOCKET
 #define MUON_SOCKET_ERROR   SOCKET_ERROR
-#else
+#elif defined(ESP_PLATFORM) || defined(__linux__) || defined(__APPLE__) || defined(__unix__) || defined(TARGET_NATIVE)
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -32,6 +32,10 @@ typedef SOCKET socket_handle_t;
 #include <fcntl.h>
 #include <netdb.h>
 #include <errno.h>
+typedef int socket_handle_t;
+#define MUON_INVALID_SOCKET (-1)
+#define MUON_SOCKET_ERROR   (-1)
+#else
 typedef int socket_handle_t;
 #define MUON_INVALID_SOCKET (-1)
 #define MUON_SOCKET_ERROR   (-1)

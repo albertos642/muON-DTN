@@ -1,6 +1,6 @@
 /**
  * @file TcpConvergenceLayer.cpp
- * @brief Implementation of RFC 9174 TCP Convergence Layer.
+ * @brief Implementation of RFC 9174 / RFC 7242 TCP Convergence Layer with multi-peer routing.
  *
  * @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
  * @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
@@ -24,14 +24,24 @@ TcpConvergenceLayer::TcpConvergenceLayer(uint8_t linkId,
       _storage(storage),
       _defaultServerDialect(localNodeId),
       _defaultClientDialect(localNodeId),
+      _internalV3Dialect(localNodeId, 15),
+      _internalMtcpDialect(false, 30),
+      _customServerDialect(customServerDialect),
+      _customClientDialect(customClientDialect),
       _serverDialect(customServerDialect ? customServerDialect : &_defaultServerDialect),
       _clientDialect(customClientDialect ? customClientDialect : &_defaultClientDialect),
       _remotePort(CONFIG_MUON_TCPCL_PORT),
+      _peerCount(0),
+      _connectedPort(0),
       _timeProvider(nullptr),
       _internalTickMs(0),
-      _pendingTxBundleHandle(GGG_INVALID_HANDLE)
+      _pendingTxBundleHandle(GGG_INVALID_HANDLE),
+      _activeTxBundleHandle(GGG_INVALID_HANDLE)
 {
     _remoteIp[0] = '\0';
+    _connectedIp[0] = '\0';
+    clearPeers();
+    initFromKconfig();
 }
 
 uint32_t TcpConvergenceLayer::getNowMs() {
@@ -42,7 +52,7 @@ uint32_t TcpConvergenceLayer::getNowMs() {
 }
 
 bool TcpConvergenceLayer::begin(uint16_t localPort, const char* remoteIp, uint16_t remotePort) {
-    if (remoteIp) {
+    if (remoteIp && remoteIp[0] != '\0') {
         setRemotePeer(remoteIp, remotePort);
     }
 
@@ -69,7 +79,10 @@ void TcpConvergenceLayer::close() {
     _outboundClient.close();
     _serverDialect->reset();
     _clientDialect->reset();
+    _connectedIp[0] = '\0';
+    _connectedPort = 0;
     _pendingTxBundleHandle = GGG_INVALID_HANDLE;
+    _activeTxBundleHandle = GGG_INVALID_HANDLE;
 }
 
 void TcpConvergenceLayer::setRemotePeer(const char* remoteIp, uint16_t remotePort) {
@@ -82,9 +95,163 @@ void TcpConvergenceLayer::setRemotePeer(const char* remoteIp, uint16_t remotePor
     _remotePort = remotePort;
 }
 
-bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) {
+void TcpConvergenceLayer::clearPeers() {
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        _peerTable[i].active = false;
+        _peerTable[i].minNode = 0;
+        _peerTable[i].maxNode = 0;
+        _peerTable[i].ip[0] = '\0';
+        _peerTable[i].port = 0;
+        _peerTable[i].dialect = TcpclDialectType::AUTO;
+    }
+    _peerCount = 0;
+}
+
+bool TcpConvergenceLayer::addPeer(uint64_t minNode, uint64_t maxNode, const char* ip, uint16_t port, TcpclDialectType dialect) {
+    if (!ip || ip[0] == '\0' || _peerCount >= MAX_PEERS) {
+        return false;
+    }
+
+    for (size_t i = 0; i < _peerCount; ++i) {
+        if (_peerTable[i].active && _peerTable[i].minNode == minNode && _peerTable[i].maxNode == maxNode) {
+            strncpy(_peerTable[i].ip, ip, sizeof(_peerTable[i].ip) - 1);
+            _peerTable[i].ip[sizeof(_peerTable[i].ip) - 1] = '\0';
+            _peerTable[i].port = port;
+            _peerTable[i].dialect = dialect;
+            return true;
+        }
+    }
+
+    _peerTable[_peerCount].minNode = minNode;
+    _peerTable[_peerCount].maxNode = maxNode;
+    strncpy(_peerTable[_peerCount].ip, ip, sizeof(_peerTable[_peerCount].ip) - 1);
+    _peerTable[_peerCount].ip[sizeof(_peerTable[_peerCount].ip) - 1] = '\0';
+    _peerTable[_peerCount].port = port;
+    _peerTable[_peerCount].dialect = dialect;
+    _peerTable[_peerCount].active = true;
+    _peerCount++;
+    return true;
+}
+
+const TcpPeerEntry* TcpConvergenceLayer::findPeer(uint64_t destNode) const {
+    for (size_t i = 0; i < _peerCount; ++i) {
+        if (_peerTable[i].active && destNode >= _peerTable[i].minNode && destNode <= _peerTable[i].maxNode) {
+            return &_peerTable[i];
+        }
+    }
+    return nullptr;
+}
+
+const TcpPeerEntry* TcpConvergenceLayer::getPeerByIndex(size_t idx) const {
+    if (idx < _peerCount && _peerTable[idx].active) {
+        return &_peerTable[idx];
+    }
+    return nullptr;
+}
+
+size_t TcpConvergenceLayer::initFromKconfig() {
+    size_t loaded = 0;
+
+#if defined(CONFIG_MUON_TCPCL_PEER_1_ENABLE)
+    TcpclDialectType d1 = TcpclDialectType::AUTO;
+#if defined(CONFIG_MUON_TCPCL_PEER_1_DIALECT_V4)
+    d1 = TcpclDialectType::TCPCL_V4;
+#elif defined(CONFIG_MUON_TCPCL_PEER_1_DIALECT_V3)
+    d1 = TcpclDialectType::TCPCL_V3;
+#elif defined(CONFIG_MUON_TCPCL_PEER_1_DIALECT_MTCP)
+    d1 = TcpclDialectType::MTCP;
+#endif
+    if (addPeer(CONFIG_MUON_TCPCL_PEER_1_MIN_NODE, CONFIG_MUON_TCPCL_PEER_1_MAX_NODE,
+                CONFIG_MUON_TCPCL_PEER_1_IP, CONFIG_MUON_TCPCL_PEER_1_PORT, d1)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_TCPCL_PEER_2_ENABLE)
+    TcpclDialectType d2 = TcpclDialectType::AUTO;
+#if defined(CONFIG_MUON_TCPCL_PEER_2_DIALECT_V4)
+    d2 = TcpclDialectType::TCPCL_V4;
+#elif defined(CONFIG_MUON_TCPCL_PEER_2_DIALECT_V3)
+    d2 = TcpclDialectType::TCPCL_V3;
+#elif defined(CONFIG_MUON_TCPCL_PEER_2_DIALECT_MTCP)
+    d2 = TcpclDialectType::MTCP;
+#endif
+    if (addPeer(CONFIG_MUON_TCPCL_PEER_2_MIN_NODE, CONFIG_MUON_TCPCL_PEER_2_MAX_NODE,
+                CONFIG_MUON_TCPCL_PEER_2_IP, CONFIG_MUON_TCPCL_PEER_2_PORT, d2)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_TCPCL_PEER_3_ENABLE)
+    TcpclDialectType d3 = TcpclDialectType::AUTO;
+#if defined(CONFIG_MUON_TCPCL_PEER_3_DIALECT_V4)
+    d3 = TcpclDialectType::TCPCL_V4;
+#elif defined(CONFIG_MUON_TCPCL_PEER_3_DIALECT_V3)
+    d3 = TcpclDialectType::TCPCL_V3;
+#elif defined(CONFIG_MUON_TCPCL_PEER_3_DIALECT_MTCP)
+    d3 = TcpclDialectType::MTCP;
+#endif
+    if (addPeer(CONFIG_MUON_TCPCL_PEER_3_MIN_NODE, CONFIG_MUON_TCPCL_PEER_3_MAX_NODE,
+                CONFIG_MUON_TCPCL_PEER_3_IP, CONFIG_MUON_TCPCL_PEER_3_PORT, d3)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_TCPCL_PEER_4_ENABLE)
+    TcpclDialectType d4 = TcpclDialectType::AUTO;
+#if defined(CONFIG_MUON_TCPCL_PEER_4_DIALECT_V4)
+    d4 = TcpclDialectType::TCPCL_V4;
+#elif defined(CONFIG_MUON_TCPCL_PEER_4_DIALECT_V3)
+    d4 = TcpclDialectType::TCPCL_V3;
+#elif defined(CONFIG_MUON_TCPCL_PEER_4_DIALECT_MTCP)
+    d4 = TcpclDialectType::MTCP;
+#endif
+    if (addPeer(CONFIG_MUON_TCPCL_PEER_4_MIN_NODE, CONFIG_MUON_TCPCL_PEER_4_MAX_NODE,
+                CONFIG_MUON_TCPCL_PEER_4_IP, CONFIG_MUON_TCPCL_PEER_4_PORT, d4)) {
+        loaded++;
+    }
+#endif
+
+    return loaded;
+}
+
+bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     (void)qos;
-    if (_remoteIp[0] == '\0' || bundleHandle == GGG_INVALID_HANDLE || !_storage) {
+    (void)destNode;
+    if (bundleHandle == GGG_INVALID_HANDLE || !_storage) {
+        ggg::system::SystemEvent failEvt = {};
+        failEvt.type = MUON_EVT_TX_FAILURE;
+        failEvt.source = _linkId;
+        failEvt.payload.u32[0] = bundleHandle;
+        ggg::system::SystemBus::getInstance().publish(failEvt);
+        return false;
+    }
+
+    const char* targetIp = _remoteIp;
+    uint16_t targetPort = _remotePort;
+    TcpclDialectType targetDialectType = TcpclDialectType::AUTO;
+
+    // Inspect bundle destination node for multi-peer destination resolution
+    bpa::StorageInputStream inStream(*_storage, bundleHandle);
+    bpa::BundleHeader header;
+    size_t payloadLength = 0;
+    if (bpa::CBORSerializer::deserializeBundleHeader(inStream, header, payloadLength)) {
+        const TcpPeerEntry* peer = findPeer(header.destination.nodeNbr);
+        if (peer != nullptr) {
+            targetIp = peer->ip;
+            targetPort = peer->port;
+            targetDialectType = peer->dialect;
+        }
+    }
+
+#if defined(CONFIG_MUON_TCPCL_DEFAULT_PEER_IP)
+    if (targetIp[0] == '\0') {
+        targetIp = CONFIG_MUON_TCPCL_DEFAULT_PEER_IP;
+        targetPort = CONFIG_MUON_TCPCL_DEFAULT_PEER_PORT;
+    }
+#endif
+
+    if (targetIp[0] == '\0') {
         ggg::system::SystemEvent failEvt = {};
         failEvt.type = MUON_EVT_TX_FAILURE;
         failEvt.source = _linkId;
@@ -95,9 +262,47 @@ bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
 
     _pendingTxBundleHandle = bundleHandle;
 
+    // Check if currently connected to a different peer
+    bool wrongPeer = false;
+    if (_outboundClient.isConnected() || _outboundClient.isConnecting()) {
+        if (strncmp(_connectedIp, targetIp, sizeof(_connectedIp)) != 0 || _connectedPort != targetPort) {
+            wrongPeer = true;
+        }
+    }
+
+    if (wrongPeer) {
+        if (!_clientDialect->isTransferInProgress()) {
+            _outboundClient.close();
+            _clientDialect->reset();
+            _connectedIp[0] = '\0';
+            _connectedPort = 0;
+        } else {
+            // Cannot abort transfer in progress immediately; will be handled next cycle
+            return true;
+        }
+    }
+
     // Connect outbound socket if not connected
     if (!_outboundClient.isConnected() && !_outboundClient.isConnecting()) {
-        if (_outboundClient.connect(_remoteIp, _remotePort, true)) {
+        switch (targetDialectType) {
+            case TcpclDialectType::TCPCL_V3:
+                _clientDialect = &_internalV3Dialect;
+                break;
+            case TcpclDialectType::MTCP:
+                _clientDialect = &_internalMtcpDialect;
+                break;
+            case TcpclDialectType::TCPCL_V4:
+            case TcpclDialectType::AUTO:
+            default:
+                _clientDialect = _customClientDialect ? _customClientDialect : &_defaultClientDialect;
+                break;
+        }
+
+        strncpy(_connectedIp, targetIp, sizeof(_connectedIp) - 1);
+        _connectedIp[sizeof(_connectedIp) - 1] = '\0';
+        _connectedPort = targetPort;
+
+        if (_outboundClient.connect(targetIp, targetPort, true)) {
             if (_outboundClient.isConnected()) {
                 size_t initTxLen = 0;
                 _clientDialect->onConnected(true, _txBuffer, sizeof(_txBuffer), initTxLen);
@@ -107,6 +312,7 @@ bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
             }
         }
     } else if (_clientDialect->isEstablished() && !_clientDialect->isTransferInProgress()) {
+        _activeTxBundleHandle = _pendingTxBundleHandle;
         _clientDialect->startBundleTransfer(_storage, _pendingTxBundleHandle);
         _pendingTxBundleHandle = GGG_INVALID_HANDLE;
     }
@@ -195,6 +401,8 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
         if (!ok) {
             _outboundClient.close();
             _clientDialect->reset();
+            _connectedIp[0] = '\0';
+            _connectedPort = 0;
             return;
         }
 
@@ -213,12 +421,15 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
         // Peer disconnected
         _outboundClient.close();
         _clientDialect->reset();
+        _connectedIp[0] = '\0';
+        _connectedPort = 0;
         return;
     }
 
     // 2. If session established and transfer in progress, stream next segment
     if (_clientDialect->isEstablished()) {
         if (_pendingTxBundleHandle != GGG_INVALID_HANDLE && !_clientDialect->isTransferInProgress()) {
+            _activeTxBundleHandle = _pendingTxBundleHandle;
             _clientDialect->startBundleTransfer(_storage, _pendingTxBundleHandle);
             _pendingTxBundleHandle = GGG_INVALID_HANDLE;
         }
@@ -239,7 +450,9 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
                     ggg::system::SystemEvent succEvt = {};
                     succEvt.type = MUON_EVT_TX_SUCCESS;
                     succEvt.source = _linkId;
+                    succEvt.payload.u32[0] = _activeTxBundleHandle;
                     ggg::system::SystemBus::getInstance().publish(succEvt);
+                    _activeTxBundleHandle = GGG_INVALID_HANDLE;
                 }
             }
         }

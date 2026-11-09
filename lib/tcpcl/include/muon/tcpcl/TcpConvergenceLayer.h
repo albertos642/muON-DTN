@@ -1,6 +1,6 @@
 /**
  * @file TcpConvergenceLayer.h
- * @brief TCP Convergence Layer implementing RFC 9174 with polymorphic dialect support.
+ * @brief TCP Convergence Layer implementing RFC 9174 / RFC 7242 with polymorphic dialect and multi-peer support.
  *
  * @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
  * @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
@@ -16,6 +16,8 @@
 
 #include <muon/clm/IConvergenceLayer.h>
 #include <muon/bpa/MuonEvents.h>
+#include <muon/bpa/CBORSerializer.h>
+#include <muon/bpa/StorageStream.h>
 #include <ggg/system/SystemBus.h>
 #include <ggg/hal/IStorage.h>
 
@@ -42,14 +44,31 @@ namespace tcpcl {
 
 typedef uint32_t (*TcpTimeProviderFn)();
 
+enum class TcpclDialectType : uint8_t {
+    AUTO = 0,
+    TCPCL_V4 = 1,
+    TCPCL_V3 = 2,
+    MTCP = 3
+};
+
+struct TcpPeerEntry {
+    uint64_t minNode;
+    uint64_t maxNode;
+    char ip[32];
+    uint16_t port;
+    TcpclDialectType dialect;
+    bool active;
+};
+
 /**
  * @brief Full TCP Convergence Layer Adapter.
  * Provides simultaneous passive server listening and active outbound client session.
- * Zero-malloc, stream-to-storage architecture with dynamic autonegotiation.
+ * Zero-malloc, stream-to-storage architecture with dynamic autonegotiation and multi-peer routing.
  */
 class TcpConvergenceLayer : public clm::IConvergenceLayer {
 public:
     static constexpr size_t IO_BUFFER_SIZE = 2048;
+    static constexpr size_t MAX_PEERS = 8;
 
 private:
     uint8_t _linkId;
@@ -61,6 +80,11 @@ private:
 
     TcpclAutoNegotiator _defaultServerDialect;
     TcpclAutoNegotiator _defaultClientDialect;
+    TcpclV3Dialect _internalV3Dialect;
+    MtcpDialect _internalMtcpDialect;
+
+    ITcpDialect* _customServerDialect;
+    ITcpDialect* _customClientDialect;
 
     ITcpDialect* _serverDialect;
     ITcpDialect* _clientDialect;
@@ -68,12 +92,19 @@ private:
     char _remoteIp[32];
     uint16_t _remotePort;
 
+    TcpPeerEntry _peerTable[MAX_PEERS];
+    size_t _peerCount;
+
+    char _connectedIp[32];
+    uint16_t _connectedPort;
+
     uint8_t _rxBuffer[IO_BUFFER_SIZE];
     uint8_t _txBuffer[IO_BUFFER_SIZE];
 
     TcpTimeProviderFn _timeProvider;
     uint32_t _internalTickMs;
     ggg::hal::StorageHandle_t _pendingTxBundleHandle;
+    ggg::hal::StorageHandle_t _activeTxBundleHandle;
 
     uint32_t getNowMs();
     void serviceInboundConnection();
@@ -100,12 +131,19 @@ public:
     const char* getRemoteIp() const { return _remoteIp; }
     uint16_t getRemotePort() const { return _remotePort; }
 
+    bool addPeer(uint64_t minNode, uint64_t maxNode, const char* ip, uint16_t port, TcpclDialectType dialect = TcpclDialectType::AUTO);
+    const TcpPeerEntry* findPeer(uint64_t destNode) const;
+    void clearPeers();
+    size_t initFromKconfig();
+    size_t getPeerCount() const { return _peerCount; }
+    const TcpPeerEntry* getPeerByIndex(size_t idx) const;
+
     void setTimeProvider(TcpTimeProviderFn fn) { _timeProvider = fn; }
 
     ITcpDialect* getClientDialect() { return _clientDialect; }
     ITcpDialect* getServerDialect() { return _serverDialect; }
 
-    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) override;
+    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 };
 

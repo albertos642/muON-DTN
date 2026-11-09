@@ -85,9 +85,10 @@ public:
      * @param linkId Target physical interface ID.
      * @param bundleHandle Storage handle of the serialized bundle.
      * @param qos Service Class (0 = Unreliable, 1 = Notified).
+     * @param destNode Destination node number / next-hop communicated to the adapter.
      * @return true if accepted for transmission by the underlying adapter.
      */
-    bool transmit(uint8_t linkId, ggg::hal::StorageHandle_t bundleHandle, uint8_t qos = 0);
+    bool transmit(uint8_t linkId, ggg::hal::StorageHandle_t bundleHandle, uint8_t qos = 0, uint32_t destNode = 0);
 
     /**
      * @brief Calls tick() on all registered convergence layer adapters.

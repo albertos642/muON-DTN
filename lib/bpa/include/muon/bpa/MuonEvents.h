@@ -44,6 +44,27 @@ constexpr ggg::system::EventId_t MUON_EVT_BUNDLE_EXPIRED   = 0x1006;
 // Convergence Layer received authoritative Time Sync frame. payload.u32[0] = dtnTimestamp
 constexpr ggg::system::EventId_t MUON_EVT_TIME_SYNC        = 0x1007;
 
+// Convergence Layer RF physical link diagnostics.
+// payload.u32[0] = linkId, payload.bytes[4..5] = int16_t rssi, payload.bytes[6] = int8_t snr
+constexpr ggg::system::EventId_t MUON_EVT_RF_TELEMETRY     = 0x1008;
+
+// Convergence Layer host connection status.
+// payload.u32[0] = linkId, payload.u32[1] = 1 (connected) / 0 (disconnected)
+constexpr ggg::system::EventId_t MUON_EVT_HOST_STATE       = 0x1009;
+
+// Abstract Application Data Submission to BPA.
+// payload.ptr = pointer to AppDataSubmission
+constexpr ggg::system::EventId_t MUON_EVT_APP_DATA_SUBMIT  = 0x100A;
+
+struct AppDataSubmission {
+    const uint8_t* payloadData;
+    size_t payloadLength;
+    uint32_t destNode;
+    uint32_t destService;
+    uint8_t priority;
+    uint32_t lifetimeSec;
+};
+
 } // namespace events
 } // namespace muon
 

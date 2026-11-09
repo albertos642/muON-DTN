@@ -42,15 +42,17 @@ static void wifiEventHandler(void* arg, esp_event_base_t eventBase, int32_t even
         s_ipAddrStr[0] = '\0';
         wifi_event_sta_disconnected_t* dis = reinterpret_cast<wifi_event_sta_disconnected_t*>(eventData);
         uint8_t reason = dis ? dis->reason : 0;
-        if (s_retryNum < MAX_RETRIES) {
-            esp_wifi_connect();
-            s_retryNum++;
+        esp_wifi_connect();
+        s_retryNum++;
+        if (s_retryNum <= MAX_RETRIES) {
             ESP_LOGW(TAG, "Retry connecting to AP (%d/%d), reason=%u...", s_retryNum, MAX_RETRIES, (unsigned)reason);
         } else {
             if (s_wifiEventGroup) {
                 xEventGroupSetBits(s_wifiEventGroup, WIFI_FAIL_BIT);
             }
-            ESP_LOGE(TAG, "Failed to connect to AP after %d attempts (last reason=%u)", MAX_RETRIES, (unsigned)reason);
+            if (s_retryNum % 10 == 0) {
+                ESP_LOGW(TAG, "Still trying to reconnect to AP (attempt %d, last reason=%u)...", s_retryNum, (unsigned)reason);
+            }
         }
     } else if (eventBase == IP_EVENT && eventId == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = reinterpret_cast<ip_event_got_ip_t*>(eventData);

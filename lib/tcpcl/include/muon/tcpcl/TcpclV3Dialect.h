@@ -59,6 +59,7 @@ private:
         CONTACT_MAGIC,
         CONTACT_VERSION,
         CONTACT_FLAGS,
+        CONTACT_KEEPALIVE,
         CONTACT_EID_LEN,
         CONTACT_EID_STR,
         MSG_HEADER,
@@ -71,6 +72,7 @@ private:
     RxPhase _rxPhase;
     uint8_t _rxHeaderByte;
     uint8_t _rxFlags;
+    uint16_t _peerKeepalive;
     uint64_t _rxExpectedLen;
     size_t _rxAccumulated;
 

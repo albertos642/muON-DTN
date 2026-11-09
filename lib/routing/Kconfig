@@ -35,12 +35,47 @@ menu "Static Routing Engine Settings"
         help
           Enables a fallback link ID for unrouted destination nodes.
 
-    config MUON_ROUTING_DEFAULT_LINK_ID
-        int "Default fallback gateway link ID"
-        depends on MUON_ROUTING_HAS_DEFAULT_LINK
-        default 1
-        help
-          Link ID used when no explicit route matches.
+    if MUON_ROUTING_HAS_DEFAULT_LINK
+        choice
+            prompt "Default Fallback Interface / CLA"
+            default MUON_ROUTING_DEFAULT_TARGET_TCPCL if MUON_TCPCL_ENABLED
+            default MUON_ROUTING_DEFAULT_TARGET_UDPCL if MUON_UDPCL_ENABLED
+            default MUON_ROUTING_DEFAULT_TARGET_UARTCOBS if MUON_UART_COBS_CL_ENABLED
+            default MUON_ROUTING_DEFAULT_TARGET_LORA if MUON_LORA_CL_ENABLED
+            default MUON_ROUTING_DEFAULT_TARGET_CUSTOM
+            help
+              Select the Convergence Layer Adapter used as default fallback route.
+
+            config MUON_ROUTING_DEFAULT_TARGET_LORA
+                bool "LoRa Convergence Layer (LoRaCL)"
+                depends on MUON_LORA_CL_ENABLED
+
+            config MUON_ROUTING_DEFAULT_TARGET_UARTCOBS
+                bool "UART-COBS Convergence Layer"
+                depends on MUON_UART_COBS_CL_ENABLED
+
+            config MUON_ROUTING_DEFAULT_TARGET_UDPCL
+                bool "UDP Convergence Layer (UDPCL)"
+                depends on MUON_UDPCL_ENABLED
+
+            config MUON_ROUTING_DEFAULT_TARGET_TCPCL
+                bool "TCP Convergence Layer (TCPCL)"
+                depends on MUON_TCPCL_ENABLED
+
+            config MUON_ROUTING_DEFAULT_TARGET_CUSTOM
+                bool "Custom Interface / Link ID"
+        endchoice
+
+        config MUON_ROUTING_DEFAULT_LINK_ID
+            int "Default Fallback Link ID"
+            default MUON_LORA_LINK_ID if MUON_ROUTING_DEFAULT_TARGET_LORA
+            default MUON_UART_COBS_LINK_ID if MUON_ROUTING_DEFAULT_TARGET_UARTCOBS
+            default MUON_UDPCL_LINK_ID if MUON_ROUTING_DEFAULT_TARGET_UDPCL
+            default MUON_TCPCL_LINK_ID if MUON_ROUTING_DEFAULT_TARGET_TCPCL
+            default 1
+            help
+              Link ID used when no explicit route matches.
+    endif
 
     menu "Pre-configured Static Routes"
         config MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
@@ -51,69 +86,255 @@ menu "Static Routing Engine Settings"
               Automatically loads static routes from Kconfig at startup via initFromKconfig().
 
         if MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
+
+            # Route 1
             config MUON_ROUTING_ROUTE_1_ENABLE
                 bool "Route 1: Enable"
                 default y
-            config MUON_ROUTING_ROUTE_1_MIN_NODE
-                int "Route 1: Min Node ID"
-                depends on MUON_ROUTING_ROUTE_1_ENABLE
-                default 1
-            config MUON_ROUTING_ROUTE_1_MAX_NODE
-                int "Route 1: Max Node ID"
-                depends on MUON_ROUTING_ROUTE_1_ENABLE
-                default 1
-            config MUON_ROUTING_ROUTE_1_LINK_ID
-                int "Route 1: Target Link ID"
-                depends on MUON_ROUTING_ROUTE_1_ENABLE
-                default 0
+            if MUON_ROUTING_ROUTE_1_ENABLE
+                config MUON_ROUTING_ROUTE_1_MIN_NODE
+                    int "Route 1: Min Node ID"
+                    default 1
+                config MUON_ROUTING_ROUTE_1_MAX_NODE
+                    int "Route 1: Max Node ID"
+                    default 1
+                choice
+                    prompt "Route 1: Target Interface / CLA"
+                    default MUON_ROUTING_ROUTE_1_TARGET_LORA if MUON_LORA_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_1_TARGET_CUSTOM
+                    config MUON_ROUTING_ROUTE_1_TARGET_LORA
+                        bool "LoRa Convergence Layer (LoRaCL)"
+                        depends on MUON_LORA_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_1_TARGET_UARTCOBS
+                        bool "UART-COBS Convergence Layer"
+                        depends on MUON_UART_COBS_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_1_TARGET_UDPCL
+                        bool "UDP Convergence Layer (UDPCL)"
+                        depends on MUON_UDPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_1_TARGET_TCPCL
+                        bool "TCP Convergence Layer (TCPCL)"
+                        depends on MUON_TCPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_1_TARGET_CUSTOM
+                        bool "Custom Interface / Link ID"
+                endchoice
+                config MUON_ROUTING_ROUTE_1_LINK_ID
+                    int "Route 1: Target Link ID"
+                    default MUON_LORA_LINK_ID if MUON_ROUTING_ROUTE_1_TARGET_LORA
+                    default MUON_UART_COBS_LINK_ID if MUON_ROUTING_ROUTE_1_TARGET_UARTCOBS
+                    default MUON_UDPCL_LINK_ID if MUON_ROUTING_ROUTE_1_TARGET_UDPCL
+                    default MUON_TCPCL_LINK_ID if MUON_ROUTING_ROUTE_1_TARGET_TCPCL
+                    default 0
+            endif
 
+            # Route 2
             config MUON_ROUTING_ROUTE_2_ENABLE
                 bool "Route 2: Enable"
                 default y
-            config MUON_ROUTING_ROUTE_2_MIN_NODE
-                int "Route 2: Min Node ID"
-                depends on MUON_ROUTING_ROUTE_2_ENABLE
-                default 3
-            config MUON_ROUTING_ROUTE_2_MAX_NODE
-                int "Route 2: Max Node ID"
-                depends on MUON_ROUTING_ROUTE_2_ENABLE
-                default 3
-            config MUON_ROUTING_ROUTE_2_LINK_ID
-                int "Route 2: Target Link ID"
-                depends on MUON_ROUTING_ROUTE_2_ENABLE
-                default 1
+            if MUON_ROUTING_ROUTE_2_ENABLE
+                config MUON_ROUTING_ROUTE_2_MIN_NODE
+                    int "Route 2: Min Node ID"
+                    default 3
+                config MUON_ROUTING_ROUTE_2_MAX_NODE
+                    int "Route 2: Max Node ID"
+                    default 3
+                choice
+                    prompt "Route 2: Target Interface / CLA"
+                    default MUON_ROUTING_ROUTE_2_TARGET_UDPCL if MUON_UDPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_2_TARGET_UARTCOBS if MUON_UART_COBS_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_2_TARGET_LORA if MUON_LORA_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_2_TARGET_CUSTOM
+                    config MUON_ROUTING_ROUTE_2_TARGET_LORA
+                        bool "LoRa Convergence Layer (LoRaCL)"
+                        depends on MUON_LORA_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_2_TARGET_UARTCOBS
+                        bool "UART-COBS Convergence Layer"
+                        depends on MUON_UART_COBS_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_2_TARGET_UDPCL
+                        bool "UDP Convergence Layer (UDPCL)"
+                        depends on MUON_UDPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_2_TARGET_TCPCL
+                        bool "TCP Convergence Layer (TCPCL)"
+                        depends on MUON_TCPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_2_TARGET_CUSTOM
+                        bool "Custom Interface / Link ID"
+                endchoice
+                config MUON_ROUTING_ROUTE_2_LINK_ID
+                    int "Route 2: Target Link ID"
+                    default MUON_LORA_LINK_ID if MUON_ROUTING_ROUTE_2_TARGET_LORA
+                    default MUON_UART_COBS_LINK_ID if MUON_ROUTING_ROUTE_2_TARGET_UARTCOBS
+                    default MUON_UDPCL_LINK_ID if MUON_ROUTING_ROUTE_2_TARGET_UDPCL
+                    default MUON_TCPCL_LINK_ID if MUON_ROUTING_ROUTE_2_TARGET_TCPCL
+                    default 1
+            endif
 
+            # Route 3
             config MUON_ROUTING_ROUTE_3_ENABLE
                 bool "Route 3: Enable"
                 default y
-            config MUON_ROUTING_ROUTE_3_MIN_NODE
-                int "Route 3: Min Node ID"
-                depends on MUON_ROUTING_ROUTE_3_ENABLE
-                default 268484800
-            config MUON_ROUTING_ROUTE_3_MAX_NODE
-                int "Route 3: Max Node ID"
-                depends on MUON_ROUTING_ROUTE_3_ENABLE
-                default 268484800
-            config MUON_ROUTING_ROUTE_3_LINK_ID
-                int "Route 3: Target Link ID"
-                depends on MUON_ROUTING_ROUTE_3_ENABLE
-                default 1
+            if MUON_ROUTING_ROUTE_3_ENABLE
+                config MUON_ROUTING_ROUTE_3_MIN_NODE
+                    int "Route 3: Min Destination Node ID"
+                    default 268484800
+                config MUON_ROUTING_ROUTE_3_MAX_NODE
+                    int "Route 3: Max Destination Node ID"
+                    default 268484800
+                choice
+                    prompt "Route 3: Target Interface / CLA"
+                    default MUON_ROUTING_ROUTE_3_TARGET_TCPCL if MUON_TCPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_3_TARGET_UDPCL if MUON_UDPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_3_TARGET_UARTCOBS if MUON_UART_COBS_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_3_TARGET_LORA if MUON_LORA_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_3_TARGET_CUSTOM
+                    config MUON_ROUTING_ROUTE_3_TARGET_LORA
+                        bool "LoRa Convergence Layer (LoRaCL)"
+                        depends on MUON_LORA_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_3_TARGET_UARTCOBS
+                        bool "UART-COBS Convergence Layer"
+                        depends on MUON_UART_COBS_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_3_TARGET_UDPCL
+                        bool "UDP Convergence Layer (UDPCL)"
+                        depends on MUON_UDPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_3_TARGET_TCPCL
+                        bool "TCP Convergence Layer (TCPCL)"
+                        depends on MUON_TCPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_3_TARGET_CUSTOM
+                        bool "Custom Interface / Link ID"
+                endchoice
+                config MUON_ROUTING_ROUTE_3_LINK_ID
+                    int "Route 3: Target Link ID"
+                    default MUON_TCPCL_LINK_ID if MUON_ROUTING_ROUTE_3_TARGET_TCPCL
+                    default MUON_UDPCL_LINK_ID if MUON_ROUTING_ROUTE_3_TARGET_UDPCL
+                    default MUON_UART_COBS_LINK_ID if MUON_ROUTING_ROUTE_3_TARGET_UARTCOBS
+                    default MUON_LORA_LINK_ID if MUON_ROUTING_ROUTE_3_TARGET_LORA
+                    default 2
+            endif
 
+            # Route 4
             config MUON_ROUTING_ROUTE_4_ENABLE
                 bool "Route 4: Enable"
                 default n
-            config MUON_ROUTING_ROUTE_4_MIN_NODE
-                int "Route 4: Min Node ID"
-                depends on MUON_ROUTING_ROUTE_4_ENABLE
-                default 10
-            config MUON_ROUTING_ROUTE_4_MAX_NODE
-                int "Route 4: Max Node ID"
-                depends on MUON_ROUTING_ROUTE_4_ENABLE
-                default 50
-            config MUON_ROUTING_ROUTE_4_LINK_ID
-                int "Route 4: Target Link ID"
-                depends on MUON_ROUTING_ROUTE_4_ENABLE
-                default 2
+            if MUON_ROUTING_ROUTE_4_ENABLE
+                config MUON_ROUTING_ROUTE_4_MIN_NODE
+                    int "Route 4: Min Destination Node ID"
+                    default 10
+                config MUON_ROUTING_ROUTE_4_MAX_NODE
+                    int "Route 4: Max Destination Node ID"
+                    default 50
+                choice
+                    prompt "Route 4: Target Interface / CLA"
+                    default MUON_ROUTING_ROUTE_4_TARGET_TCPCL if MUON_TCPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_4_TARGET_UDPCL if MUON_UDPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_4_TARGET_UARTCOBS if MUON_UART_COBS_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_4_TARGET_LORA if MUON_LORA_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_4_TARGET_CUSTOM
+                    config MUON_ROUTING_ROUTE_4_TARGET_LORA
+                        bool "LoRa Convergence Layer (LoRaCL)"
+                        depends on MUON_LORA_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_4_TARGET_UARTCOBS
+                        bool "UART-COBS Convergence Layer"
+                        depends on MUON_UART_COBS_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_4_TARGET_UDPCL
+                        bool "UDP Convergence Layer (UDPCL)"
+                        depends on MUON_UDPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_4_TARGET_TCPCL
+                        bool "TCP Convergence Layer (TCPCL)"
+                        depends on MUON_TCPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_4_TARGET_CUSTOM
+                        bool "Custom Interface / Link ID"
+                endchoice
+                config MUON_ROUTING_ROUTE_4_LINK_ID
+                    int "Route 4: Target Link ID"
+                    default MUON_TCPCL_LINK_ID if MUON_ROUTING_ROUTE_4_TARGET_TCPCL
+                    default MUON_UDPCL_LINK_ID if MUON_ROUTING_ROUTE_4_TARGET_UDPCL
+                    default MUON_UART_COBS_LINK_ID if MUON_ROUTING_ROUTE_4_TARGET_UARTCOBS
+                    default MUON_LORA_LINK_ID if MUON_ROUTING_ROUTE_4_TARGET_LORA
+                    default 2
+            endif
+
+            # Route 5
+            config MUON_ROUTING_ROUTE_5_ENABLE
+                bool "Route 5: Enable"
+                default n
+            if MUON_ROUTING_ROUTE_5_ENABLE
+                config MUON_ROUTING_ROUTE_5_MIN_NODE
+                    int "Route 5: Min Destination Node ID"
+                    default 100
+                config MUON_ROUTING_ROUTE_5_MAX_NODE
+                    int "Route 5: Max Destination Node ID"
+                    default 200
+                choice
+                    prompt "Route 5: Target Interface / CLA"
+                    default MUON_ROUTING_ROUTE_5_TARGET_TCPCL if MUON_TCPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_5_TARGET_UDPCL if MUON_UDPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_5_TARGET_UARTCOBS if MUON_UART_COBS_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_5_TARGET_LORA if MUON_LORA_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_5_TARGET_CUSTOM
+                    config MUON_ROUTING_ROUTE_5_TARGET_LORA
+                        bool "LoRa Convergence Layer (LoRaCL)"
+                        depends on MUON_LORA_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_5_TARGET_UARTCOBS
+                        bool "UART-COBS Convergence Layer"
+                        depends on MUON_UART_COBS_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_5_TARGET_UDPCL
+                        bool "UDP Convergence Layer (UDPCL)"
+                        depends on MUON_UDPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_5_TARGET_TCPCL
+                        bool "TCP Convergence Layer (TCPCL)"
+                        depends on MUON_TCPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_5_TARGET_CUSTOM
+                        bool "Custom Interface / Link ID"
+                endchoice
+                config MUON_ROUTING_ROUTE_5_LINK_ID
+                    int "Route 5: Target Link ID"
+                    default MUON_TCPCL_LINK_ID if MUON_ROUTING_ROUTE_5_TARGET_TCPCL
+                    default MUON_UDPCL_LINK_ID if MUON_ROUTING_ROUTE_5_TARGET_UDPCL
+                    default MUON_UART_COBS_LINK_ID if MUON_ROUTING_ROUTE_5_TARGET_UARTCOBS
+                    default MUON_LORA_LINK_ID if MUON_ROUTING_ROUTE_5_TARGET_LORA
+                    default 2
+            endif
+
+            # Route 6
+            config MUON_ROUTING_ROUTE_6_ENABLE
+                bool "Route 6: Enable"
+                default n
+            if MUON_ROUTING_ROUTE_6_ENABLE
+                config MUON_ROUTING_ROUTE_6_MIN_NODE
+                    int "Route 6: Min Destination Node ID"
+                    default 300
+                config MUON_ROUTING_ROUTE_6_MAX_NODE
+                    int "Route 6: Max Destination Node ID"
+                    default 400
+                choice
+                    prompt "Route 6: Target Interface / CLA"
+                    default MUON_ROUTING_ROUTE_6_TARGET_TCPCL if MUON_TCPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_6_TARGET_UDPCL if MUON_UDPCL_ENABLED
+                    default MUON_ROUTING_ROUTE_6_TARGET_UARTCOBS if MUON_UART_COBS_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_6_TARGET_LORA if MUON_LORA_CL_ENABLED
+                    default MUON_ROUTING_ROUTE_6_TARGET_CUSTOM
+                    config MUON_ROUTING_ROUTE_6_TARGET_LORA
+                        bool "LoRa Convergence Layer (LoRaCL)"
+                        depends on MUON_LORA_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_6_TARGET_UARTCOBS
+                        bool "UART-COBS Convergence Layer"
+                        depends on MUON_UART_COBS_CL_ENABLED
+                    config MUON_ROUTING_ROUTE_6_TARGET_UDPCL
+                        bool "UDP Convergence Layer (UDPCL)"
+                        depends on MUON_UDPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_6_TARGET_TCPCL
+                        bool "TCP Convergence Layer (TCPCL)"
+                        depends on MUON_TCPCL_ENABLED
+                    config MUON_ROUTING_ROUTE_6_TARGET_CUSTOM
+                        bool "Custom Interface / Link ID"
+                endchoice
+                config MUON_ROUTING_ROUTE_6_LINK_ID
+                    int "Route 6: Target Link ID"
+                    default MUON_TCPCL_LINK_ID if MUON_ROUTING_ROUTE_6_TARGET_TCPCL
+                    default MUON_UDPCL_LINK_ID if MUON_ROUTING_ROUTE_6_TARGET_UDPCL
+                    default MUON_UART_COBS_LINK_ID if MUON_ROUTING_ROUTE_6_TARGET_UARTCOBS
+                    default MUON_LORA_LINK_ID if MUON_ROUTING_ROUTE_6_TARGET_LORA
+                    default 2
+            endif
+
         endif # MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
     endmenu
 endmenu # Static Routing Settings

@@ -1,18 +1,28 @@
 # @file Kconfig
-# @brief Configuration options for UDP Convergence Layer (RFC 7122).
+# @brief Configuration options for UDP Convergence Layer (RFC 7122 / Draft-04).
 #
 # @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
 # @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
 # @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
 
 menuconfig MUON_UDPCL_ENABLED
-    bool "UDP Convergence Layer (RFC 7122)"
-    default y
+    bool "UDP Convergence Layer (UDPCL RFC 7122 / Draft-04)"
+    default y if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+    default y if GGG_TARGET_NATIVE
+    default n
     select MUON_NET_SOCKETS
     help
-      Enables the UDP Convergence Layer Adapter conforming to IETF RFC 7122.
+      Enables the UDP Convergence Layer Adapter conforming to IETF RFC 7122
+      and IETF Draft-04.
 
 if MUON_UDPCL_ENABLED
+
+config MUON_UDPCL_LINK_ID
+    int "Logical Link ID in CLM"
+    default 1
+    range 0 7
+    help
+      Unique Link ID assigned to this UDP Convergence Layer in CLM and Routing.
 
 config MUON_UDPCL_PORT
     int "UDPCL Local Listening Port"
@@ -21,18 +31,183 @@ config MUON_UDPCL_PORT
     help
       Standard IANA assigned port for DTN bundle transport over UDP is 4556.
 
-config MUON_UDPCL_PEER_IP
-    string "UDPCL Remote Peer IPv4 Address"
+menu "UDPCL Remote Destination Peers & EID Routing Table"
+
+config MUON_UDPCL_MAX_PEERS
+    int "Maximum Configured Remote Peers"
+    default 4
+    range 1 8
+    help
+      Maximum number of pre-configured remote UDPCL destinations.
+
+config MUON_UDPCL_DEFAULT_PEER_IP
+    string "Default Fallback Remote Peer IPv4 Address"
     default "10.0.0.20"
     help
-      IPv4 destination address for outgoing UDPCL bundles (e.g. Linux PC IONe node).
+      Fallback IPv4 destination address for outgoing UDPCL bundles (e.g. Linux PC IONe node).
 
-config MUON_UDPCL_PEER_PORT
-    int "UDPCL Remote Peer UDP Port"
+config MUON_UDPCL_DEFAULT_PEER_PORT
+    int "Default Fallback Remote Peer UDP Port"
     default 4556
     range 1024 65535
     help
-      Remote destination UDP port (default 4556).
+      Fallback destination UDP port.
+
+# Legacy backward compatibility aliases
+config MUON_UDPCL_PEER_IP
+    string "UDPCL Remote Peer IPv4 Address (Legacy Alias)"
+    default MUON_UDPCL_DEFAULT_PEER_IP
+    help
+      Legacy compatibility alias for default peer IP.
+
+config MUON_UDPCL_PEER_PORT
+    int "UDPCL Remote Peer UDP Port (Legacy Alias)"
+    default MUON_UDPCL_DEFAULT_PEER_PORT
+    range 1024 65535
+    help
+      Legacy compatibility alias for default peer port.
+
+config MUON_UDPCL_PEER_1_ENABLE
+    bool "Peer 1: Enable Pre-configured Destination"
+    default y
+    help
+      Enable first pre-configured UDPCL destination mapping EID range to IP:Port.
+
+if MUON_UDPCL_PEER_1_ENABLE
+    config MUON_UDPCL_PEER_1_MIN_NODE
+        int "Peer 1: Min Destination Node ID"
+        default 3
+
+    config MUON_UDPCL_PEER_1_MAX_NODE
+        int "Peer 1: Max Destination Node ID"
+        default 3
+
+    config MUON_UDPCL_PEER_1_IP
+        string "Peer 1: Remote IPv4 Address"
+        default "10.0.0.20"
+
+    config MUON_UDPCL_PEER_1_PORT
+        int "Peer 1: Remote UDP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 1: Protocol Dialect"
+        default MUON_UDPCL_PEER_1_DIALECT_RFC7122
+        help
+          Dialect spoken by this remote UDPCL peer.
+
+        config MUON_UDPCL_PEER_1_DIALECT_RFC7122
+            bool "RFC 7122 Raw BPv7 (NASA IONe / hardy / DTNME)"
+
+        config MUON_UDPCL_PEER_1_DIALECT_DRAFT04
+            bool "IETF Draft-04 Framed UDPCL (μD3TN / picoD3TN)"
+    endchoice
+endif
+
+config MUON_UDPCL_PEER_2_ENABLE
+    bool "Peer 2: Enable Pre-configured Destination"
+    default n
+
+if MUON_UDPCL_PEER_2_ENABLE
+    config MUON_UDPCL_PEER_2_MIN_NODE
+        int "Peer 2: Min Destination Node ID"
+        default 10
+
+    config MUON_UDPCL_PEER_2_MAX_NODE
+        int "Peer 2: Max Destination Node ID"
+        default 50
+
+    config MUON_UDPCL_PEER_2_IP
+        string "Peer 2: Remote IPv4 Address"
+        default "192.168.1.100"
+
+    config MUON_UDPCL_PEER_2_PORT
+        int "Peer 2: Remote UDP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 2: Protocol Dialect"
+        default MUON_UDPCL_PEER_2_DIALECT_RFC7122
+
+        config MUON_UDPCL_PEER_2_DIALECT_RFC7122
+            bool "RFC 7122 Raw BPv7"
+
+        config MUON_UDPCL_PEER_2_DIALECT_DRAFT04
+            bool "IETF Draft-04 Framed UDPCL"
+    endchoice
+endif
+
+config MUON_UDPCL_PEER_3_ENABLE
+    bool "Peer 3: Enable Pre-configured Destination"
+    default n
+
+if MUON_UDPCL_PEER_3_ENABLE
+    config MUON_UDPCL_PEER_3_MIN_NODE
+        int "Peer 3: Min Destination Node ID"
+        default 100
+
+    config MUON_UDPCL_PEER_3_MAX_NODE
+        int "Peer 3: Max Destination Node ID"
+        default 200
+
+    config MUON_UDPCL_PEER_3_IP
+        string "Peer 3: Remote IPv4 Address"
+        default "10.1.73.100"
+
+    config MUON_UDPCL_PEER_3_PORT
+        int "Peer 3: Remote UDP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 3: Protocol Dialect"
+        default MUON_UDPCL_PEER_3_DIALECT_RFC7122
+
+        config MUON_UDPCL_PEER_3_DIALECT_RFC7122
+            bool "RFC 7122 Raw BPv7"
+
+        config MUON_UDPCL_PEER_3_DIALECT_DRAFT04
+            bool "IETF Draft-04 Framed UDPCL"
+    endchoice
+endif
+
+config MUON_UDPCL_PEER_4_ENABLE
+    bool "Peer 4: Enable Pre-configured Destination"
+    default n
+
+if MUON_UDPCL_PEER_4_ENABLE
+    config MUON_UDPCL_PEER_4_MIN_NODE
+        int "Peer 4: Min Destination Node ID"
+        default 500
+
+    config MUON_UDPCL_PEER_4_MAX_NODE
+        int "Peer 4: Max Destination Node ID"
+        default 600
+
+    config MUON_UDPCL_PEER_4_IP
+        string "Peer 4: Remote IPv4 Address"
+        default "10.2.1.50"
+
+    config MUON_UDPCL_PEER_4_PORT
+        int "Peer 4: Remote UDP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 4: Protocol Dialect"
+        default MUON_UDPCL_PEER_4_DIALECT_RFC7122
+
+        config MUON_UDPCL_PEER_4_DIALECT_RFC7122
+            bool "RFC 7122 Raw BPv7"
+
+        config MUON_UDPCL_PEER_4_DIALECT_DRAFT04
+            bool "IETF Draft-04 Framed UDPCL"
+    endchoice
+endif
+
+endmenu # UDPCL Remote Destination Peers
 
 config MUON_UDPCL_KEEPALIVE_INTERVAL_SEC
     int "UDPCL Keep-Alive Interval (seconds)"
@@ -48,7 +223,7 @@ config MUON_UDPCL_AUTO_PEER_DISCOVERY
     help
       Automatically updates remote destination IP and port from incoming datagrams.
 
-menu "UDPCL Dialects & Autonegotiation"
+menu "UDPCL Dialects & Autonegotiation Features"
 
 config MUON_UDPCL_AUTONEGOTIATION
     bool "Enable UDPCL Dual-Dialect Autonegotiation"

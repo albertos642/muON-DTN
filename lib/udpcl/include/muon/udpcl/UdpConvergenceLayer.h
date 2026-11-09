@@ -16,6 +16,8 @@
 
 #include <muon/clm/IConvergenceLayer.h>
 #include <muon/bpa/MuonEvents.h>
+#include <muon/bpa/CBORSerializer.h>
+#include <muon/bpa/StorageStream.h>
 #include <ggg/system/SystemBus.h>
 #include <ggg/hal/IStorage.h>
 
@@ -44,14 +46,24 @@ namespace udpcl {
 
 typedef uint32_t (*UdpTimeProviderFn)();
 
+struct UdpPeerEntry {
+    uint64_t minNode;
+    uint64_t maxNode;
+    char ip[32];
+    uint16_t port;
+    UdpDialectType dialect;
+    bool active;
+};
+
 /**
  * @brief UDP Convergence Layer Adapter.
  * Encapsulates BPv7 bundles in UDP datagrams per RFC 7122 / Draft-04.
- * Zero-malloc, non-blocking I/O, polymorphic dialect architecture with autonegotiation.
+ * Zero-malloc, non-blocking I/O, polymorphic dialect architecture with multi-peer destination routing.
  */
 class UdpConvergenceLayer : public clm::IConvergenceLayer {
 public:
     static constexpr size_t MTU_BUFFER_SIZE = 1500;
+    static constexpr size_t MAX_PEERS = 8;
 
 private:
     uint8_t _linkId;
@@ -62,10 +74,15 @@ private:
 
     UdpclAutoNegotiator _defaultDialect;
     IUdpDialect* _dialect;
+    Rfc7122Dialect _rfc7122Dialect;
+    Draft04Dialect _draft04Dialect;
 
     char _remoteIp[32];
     uint16_t _remotePort;
     bool _autoPeerDiscovery;
+
+    UdpPeerEntry _peerTable[MAX_PEERS];
+    size_t _peerCount;
 
     uint32_t _keepaliveIntervalMs;
     uint32_t _lastTxTimeMs;
@@ -99,12 +116,19 @@ public:
     const char* getRemoteIp() const { return _remoteIp; }
     uint16_t getRemotePort() const { return _remotePort; }
 
+    bool addPeer(uint64_t minNode, uint64_t maxNode, const char* ip, uint16_t port, UdpDialectType dialect = UdpDialectType::RFC7122);
+    const UdpPeerEntry* findPeer(uint64_t destNode) const;
+    void clearPeers();
+    size_t initFromKconfig();
+    size_t getPeerCount() const { return _peerCount; }
+    const UdpPeerEntry* getPeerByIndex(size_t idx) const;
+
     void setKeepaliveIntervalSec(uint32_t seconds);
     void setAutoPeerDiscovery(bool enabled) { _autoPeerDiscovery = enabled; }
     void setTimeProvider(UdpTimeProviderFn fn) { _timeProvider = fn; }
     void setDialect(IUdpDialect* dialect);
 
-    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) override;
+    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 };
 

@@ -108,7 +108,7 @@ public:
 
     // IConvergenceLayer interface
     uint8_t getLinkId() const override;
-    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) override;
+    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 };
 

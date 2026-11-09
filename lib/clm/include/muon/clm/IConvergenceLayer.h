@@ -35,9 +35,10 @@ public:
      * The implementation must extract data via IStorage::readData and trigger PHY TX.
      * @param bundleHandle Storage handle containing the physical serialized bundle.
      * @param qos Service Class (0 = Unreliable / Fire-and-Forget, 1 = Notified / Acknowledged).
+     * @param destNode Destination node number / next-hop communicated directly by BPA/CLM.
      * @return true if accepted for transmission.
      */
-    virtual bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) = 0;
+    virtual bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) = 0;
 
     /**
      * @brief Periodic non-blocking tick called by RTOS task to drive state machines,

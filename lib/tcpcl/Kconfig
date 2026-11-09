@@ -1,18 +1,28 @@
 # @file Kconfig
-# @brief Configuration options for TCP Convergence Layer v4 (RFC 9174).
+# @brief Configuration options for TCP Convergence Layer (RFC 9174 / RFC 7242 / mTCP).
 #
 # @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
 # @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
 # @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
 
 menuconfig MUON_TCPCL_ENABLED
-    bool "TCP Convergence Layer v4 (RFC 9174)"
-    default y
+    bool "TCP Convergence Layer (TCPCL RFC 9174 / RFC 7242 / mTCP)"
+    default y if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+    default y if GGG_TARGET_NATIVE
+    default n
     select MUON_NET_SOCKETS
     help
-      Enables the TCP Convergence Layer Adapter conforming to IETF RFC 9174.
+      Enables the TCP Convergence Layer Adapter conforming to IETF RFC 9174,
+      RFC 7242 (TCPCLv3), and Minimal TCP (mTCP).
 
 if MUON_TCPCL_ENABLED
+
+config MUON_TCPCL_LINK_ID
+    int "Logical Link ID in CLM"
+    default 2
+    range 0 7
+    help
+      Unique Link ID assigned to this TCP Convergence Layer in CLM and Routing.
 
 config MUON_TCPCL_PORT
     int "TCPCL Local Listening Port"
@@ -21,18 +31,215 @@ config MUON_TCPCL_PORT
     help
       Standard IANA assigned port for DTN bundle transport over TCP is 4556.
 
-config MUON_TCPCL_PEER_IP
-    string "TCPCL Remote Peer IPv4 Address"
+menu "TCPCL Remote Destination Peers & EID Routing Table"
+
+config MUON_TCPCL_MAX_PEERS
+    int "Maximum Configured Remote Peers"
+    default 4
+    range 1 8
+    help
+      Maximum number of pre-configured remote TCPCL destinations.
+
+config MUON_TCPCL_DEFAULT_PEER_IP
+    string "Default Fallback Remote Peer IPv4 Address"
     default "10.0.0.20"
     help
-      IPv4 destination address for outgoing TCPCL sessions.
+      Fallback IPv4 destination address if no specific destination EID rule matches.
 
-config MUON_TCPCL_PEER_PORT
-    int "TCPCL Remote Peer TCP Port"
+config MUON_TCPCL_DEFAULT_PEER_PORT
+    int "Default Fallback Remote Peer TCP Port"
     default 4556
     range 1024 65535
     help
-      Remote destination TCP port (default 4556).
+      Fallback destination TCP port.
+
+# Legacy backward compatibility aliases
+config MUON_TCPCL_PEER_IP
+    string "TCPCL Remote Peer IPv4 Address (Legacy Alias)"
+    default MUON_TCPCL_DEFAULT_PEER_IP
+    help
+      Legacy compatibility alias for default peer IP.
+
+config MUON_TCPCL_PEER_PORT
+    int "TCPCL Remote Peer TCP Port (Legacy Alias)"
+    default MUON_TCPCL_DEFAULT_PEER_PORT
+    range 1024 65535
+    help
+      Legacy compatibility alias for default peer port.
+
+config MUON_TCPCL_PEER_1_ENABLE
+    bool "Peer 1: Enable Pre-configured Destination"
+    default y if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+    default y
+    help
+      Enable first pre-configured TCPCL destination mapping EID range to IP:Port.
+
+if MUON_TCPCL_PEER_1_ENABLE
+    config MUON_TCPCL_PEER_1_MIN_NODE
+        int "Peer 1: Min Destination Node ID"
+        default 268484800 if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default 268484800
+
+    config MUON_TCPCL_PEER_1_MAX_NODE
+        int "Peer 1: Max Destination Node ID"
+        default 268484800 if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default 268484800
+
+    config MUON_TCPCL_PEER_1_IP
+        string "Peer 1: Remote IPv4 Address"
+        default "158.174.147.110" if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default "158.174.147.110"
+
+    config MUON_TCPCL_PEER_1_PORT
+        int "Peer 1: Remote TCP Port"
+        default 4557 if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default 4557
+        range 1024 65535
+
+    choice
+        prompt "Peer 1: Protocol Dialect"
+        default MUON_TCPCL_PEER_1_DIALECT_V3 if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default MUON_TCPCL_PEER_1_DIALECT_AUTO
+        help
+          Dialect spoken by this remote TCPCL peer.
+
+        config MUON_TCPCL_PEER_1_DIALECT_AUTO
+            bool "Autonegotiate (TCPCLv4 / TCPCLv3 / mTCP)"
+
+        config MUON_TCPCL_PEER_1_DIALECT_V4
+            bool "TCPCLv4 (RFC 9174)"
+
+        config MUON_TCPCL_PEER_1_DIALECT_V3
+            bool "TCPCLv3 (RFC 7242 - NASA IONe / IPNSIG)"
+
+        config MUON_TCPCL_PEER_1_DIALECT_MTCP
+            bool "Minimal TCP (mTCP / STCP)"
+    endchoice
+endif
+
+config MUON_TCPCL_PEER_2_ENABLE
+    bool "Peer 2: Enable Pre-configured Destination"
+    default n
+    help
+      Enable second pre-configured TCPCL destination mapping EID range to IP:Port.
+
+if MUON_TCPCL_PEER_2_ENABLE
+    config MUON_TCPCL_PEER_2_MIN_NODE
+        int "Peer 2: Min Destination Node ID"
+        default 3
+
+    config MUON_TCPCL_PEER_2_MAX_NODE
+        int "Peer 2: Max Destination Node ID"
+        default 3
+
+    config MUON_TCPCL_PEER_2_IP
+        string "Peer 2: Remote IPv4 Address"
+        default "10.0.0.30"
+
+    config MUON_TCPCL_PEER_2_PORT
+        int "Peer 2: Remote TCP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 2: Protocol Dialect"
+        default MUON_TCPCL_PEER_2_DIALECT_AUTO
+
+        config MUON_TCPCL_PEER_2_DIALECT_AUTO
+            bool "Autonegotiate"
+
+        config MUON_TCPCL_PEER_2_DIALECT_V4
+            bool "TCPCLv4 (RFC 9174)"
+
+        config MUON_TCPCL_PEER_2_DIALECT_V3
+            bool "TCPCLv3 (RFC 7242)"
+
+        config MUON_TCPCL_PEER_2_DIALECT_MTCP
+            bool "Minimal TCP (mTCP / STCP)"
+    endchoice
+endif
+
+config MUON_TCPCL_PEER_3_ENABLE
+    bool "Peer 3: Enable Pre-configured Destination"
+    default n
+
+if MUON_TCPCL_PEER_3_ENABLE
+    config MUON_TCPCL_PEER_3_MIN_NODE
+        int "Peer 3: Min Destination Node ID"
+        default 10
+
+    config MUON_TCPCL_PEER_3_MAX_NODE
+        int "Peer 3: Max Destination Node ID"
+        default 50
+
+    config MUON_TCPCL_PEER_3_IP
+        string "Peer 3: Remote IPv4 Address"
+        default "192.168.1.50"
+
+    config MUON_TCPCL_PEER_3_PORT
+        int "Peer 3: Remote TCP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 3: Protocol Dialect"
+        default MUON_TCPCL_PEER_3_DIALECT_AUTO
+
+        config MUON_TCPCL_PEER_3_DIALECT_AUTO
+            bool "Autonegotiate"
+
+        config MUON_TCPCL_PEER_3_DIALECT_V4
+            bool "TCPCLv4 (RFC 9174)"
+
+        config MUON_TCPCL_PEER_3_DIALECT_V3
+            bool "TCPCLv3 (RFC 7242)"
+
+        config MUON_TCPCL_PEER_3_DIALECT_MTCP
+            bool "Minimal TCP (mTCP / STCP)"
+    endchoice
+endif
+
+config MUON_TCPCL_PEER_4_ENABLE
+    bool "Peer 4: Enable Pre-configured Destination"
+    default n
+
+if MUON_TCPCL_PEER_4_ENABLE
+    config MUON_TCPCL_PEER_4_MIN_NODE
+        int "Peer 4: Min Destination Node ID"
+        default 100
+
+    config MUON_TCPCL_PEER_4_MAX_NODE
+        int "Peer 4: Max Destination Node ID"
+        default 200
+
+    config MUON_TCPCL_PEER_4_IP
+        string "Peer 4: Remote IPv4 Address"
+        default "10.1.73.100"
+
+    config MUON_TCPCL_PEER_4_PORT
+        int "Peer 4: Remote TCP Port"
+        default 4556
+        range 1024 65535
+
+    choice
+        prompt "Peer 4: Protocol Dialect"
+        default MUON_TCPCL_PEER_4_DIALECT_AUTO
+
+        config MUON_TCPCL_PEER_4_DIALECT_AUTO
+            bool "Autonegotiate"
+
+        config MUON_TCPCL_PEER_4_DIALECT_V4
+            bool "TCPCLv4 (RFC 9174)"
+
+        config MUON_TCPCL_PEER_4_DIALECT_V3
+            bool "TCPCLv3 (RFC 7242)"
+
+        config MUON_TCPCL_PEER_4_DIALECT_MTCP
+            bool "Minimal TCP (mTCP / STCP)"
+    endchoice
+endif
+
+endmenu # TCPCL Remote Destination Peers
 
 config MUON_TCPCL_KEEPALIVE_INTERVAL_SEC
     int "TCPCL Keep-Alive Interval (seconds)"
@@ -56,7 +263,7 @@ config MUON_TCPCL_TRANSFER_MRU
     help
       Maximum total bundle size accepted in a single transfer.
 
-menu "TCPCL Dialects & Autonegotiation"
+menu "TCPCL Dialects & Autonegotiation Features"
 
 config MUON_TCPCL_AUTONEGOTIATION
     bool "Enable Polymorphic Dialect Autonegotiation"

@@ -52,6 +52,16 @@ void BundleAgent::onEvent(const ggg::system::SystemEvent& event) {
             break;
         }
 
+        case muon::events::MUON_EVT_APP_DATA_SUBMIT: {
+            if (event.payload.ptr != nullptr) {
+                const events::AppDataSubmission* sub = static_cast<const events::AppDataSubmission*>(event.payload.ptr);
+                sendLocalData(IpnEndpointId{sub->destNode, sub->destService},
+                              sub->payloadData, sub->payloadLength,
+                              sub->priority, sub->lifetimeSec);
+            }
+            break;
+        }
+
         default:
             break;
     }
@@ -377,8 +387,7 @@ void BundleAgent::handleRxReady(ggg::hal::StorageHandle_t bundleHandle) {
         delivEv.source = 0x01;
         delivEv.priority = header.getPriority();
         delivEv.payload.u32[0] = bundleHandle;
-        delivEv.payload.u32[1] = (static_cast<uint32_t>(header.destination.nodeNbr) << 16) |
-                                 (static_cast<uint32_t>(header.destination.serviceNbr) & 0xFFFF);
+        delivEv.payload.u32[1] = header.destination.serviceNbr;
         ggg::system::SystemBus::getInstance().publish(delivEv);
     } else {
         MUON_LOG_STR("[BPA] Forwarding Bundle Handle ");

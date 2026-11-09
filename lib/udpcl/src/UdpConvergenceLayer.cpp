@@ -1,6 +1,6 @@
 /**
  * @file UdpConvergenceLayer.cpp
- * @brief Implementation of RFC 7122 UDP Convergence Layer.
+ * @brief Implementation of RFC 7122 UDP Convergence Layer with multi-peer routing.
  *
  * @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
  * @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
@@ -25,12 +25,15 @@ UdpConvergenceLayer::UdpConvergenceLayer(uint8_t linkId,
       _dialect(customDialect ? customDialect : &_defaultDialect),
       _remotePort(CONFIG_MUON_UDPCL_PORT),
       _autoPeerDiscovery(true),
+      _peerCount(0),
       _keepaliveIntervalMs(CONFIG_MUON_UDPCL_KEEPALIVE_INTERVAL_SEC * 1000UL),
       _lastTxTimeMs(0),
       _timeProvider(nullptr),
       _internalTickMs(0)
 {
     _remoteIp[0] = '\0';
+    clearPeers();
+    initFromKconfig();
 }
 
 uint32_t UdpConvergenceLayer::getNowMs() {
@@ -44,6 +47,8 @@ bool UdpConvergenceLayer::begin(uint16_t localPort, const char* remoteIp, uint16
     if (remoteIp && remoteIp[0] != '\0') {
         setRemotePeer(remoteIp, remotePort);
         _autoPeerDiscovery = false;
+    } else {
+        setRemotePeer(nullptr, remotePort);
     }
 
     if (!_socket->open(localPort, true)) {
@@ -78,6 +83,111 @@ void UdpConvergenceLayer::setRemotePeer(const char* remoteIp, uint16_t remotePor
     _remotePort = remotePort;
 }
 
+void UdpConvergenceLayer::clearPeers() {
+    for (size_t i = 0; i < MAX_PEERS; ++i) {
+        _peerTable[i].active = false;
+        _peerTable[i].minNode = 0;
+        _peerTable[i].maxNode = 0;
+        _peerTable[i].ip[0] = '\0';
+        _peerTable[i].port = 0;
+        _peerTable[i].dialect = UdpDialectType::RFC7122;
+    }
+    _peerCount = 0;
+}
+
+bool UdpConvergenceLayer::addPeer(uint64_t minNode, uint64_t maxNode, const char* ip, uint16_t port, UdpDialectType dialect) {
+    if (!ip || ip[0] == '\0' || _peerCount >= MAX_PEERS) {
+        return false;
+    }
+
+    // Check if slot already exists for exact range and update
+    for (size_t i = 0; i < _peerCount; ++i) {
+        if (_peerTable[i].active && _peerTable[i].minNode == minNode && _peerTable[i].maxNode == maxNode) {
+            strncpy(_peerTable[i].ip, ip, sizeof(_peerTable[i].ip) - 1);
+            _peerTable[i].ip[sizeof(_peerTable[i].ip) - 1] = '\0';
+            _peerTable[i].port = port;
+            _peerTable[i].dialect = dialect;
+            return true;
+        }
+    }
+
+    _peerTable[_peerCount].minNode = minNode;
+    _peerTable[_peerCount].maxNode = maxNode;
+    strncpy(_peerTable[_peerCount].ip, ip, sizeof(_peerTable[_peerCount].ip) - 1);
+    _peerTable[_peerCount].ip[sizeof(_peerTable[_peerCount].ip) - 1] = '\0';
+    _peerTable[_peerCount].port = port;
+    _peerTable[_peerCount].dialect = dialect;
+    _peerTable[_peerCount].active = true;
+    _peerCount++;
+    return true;
+}
+
+const UdpPeerEntry* UdpConvergenceLayer::findPeer(uint64_t destNode) const {
+    for (size_t i = 0; i < _peerCount; ++i) {
+        if (_peerTable[i].active && destNode >= _peerTable[i].minNode && destNode <= _peerTable[i].maxNode) {
+            return &_peerTable[i];
+        }
+    }
+    return nullptr;
+}
+
+const UdpPeerEntry* UdpConvergenceLayer::getPeerByIndex(size_t idx) const {
+    if (idx < _peerCount && _peerTable[idx].active) {
+        return &_peerTable[idx];
+    }
+    return nullptr;
+}
+
+size_t UdpConvergenceLayer::initFromKconfig() {
+    size_t loaded = 0;
+
+#if defined(CONFIG_MUON_UDPCL_PEER_1_ENABLE)
+    UdpDialectType d1 = UdpDialectType::RFC7122;
+#if defined(CONFIG_MUON_UDPCL_PEER_1_DIALECT_DRAFT04)
+    d1 = UdpDialectType::DRAFT_04;
+#endif
+    if (addPeer(CONFIG_MUON_UDPCL_PEER_1_MIN_NODE, CONFIG_MUON_UDPCL_PEER_1_MAX_NODE,
+                CONFIG_MUON_UDPCL_PEER_1_IP, CONFIG_MUON_UDPCL_PEER_1_PORT, d1)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_UDPCL_PEER_2_ENABLE)
+    UdpDialectType d2 = UdpDialectType::RFC7122;
+#if defined(CONFIG_MUON_UDPCL_PEER_2_DIALECT_DRAFT04)
+    d2 = UdpDialectType::DRAFT_04;
+#endif
+    if (addPeer(CONFIG_MUON_UDPCL_PEER_2_MIN_NODE, CONFIG_MUON_UDPCL_PEER_2_MAX_NODE,
+                CONFIG_MUON_UDPCL_PEER_2_IP, CONFIG_MUON_UDPCL_PEER_2_PORT, d2)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_UDPCL_PEER_3_ENABLE)
+    UdpDialectType d3 = UdpDialectType::RFC7122;
+#if defined(CONFIG_MUON_UDPCL_PEER_3_DIALECT_DRAFT04)
+    d3 = UdpDialectType::DRAFT_04;
+#endif
+    if (addPeer(CONFIG_MUON_UDPCL_PEER_3_MIN_NODE, CONFIG_MUON_UDPCL_PEER_3_MAX_NODE,
+                CONFIG_MUON_UDPCL_PEER_3_IP, CONFIG_MUON_UDPCL_PEER_3_PORT, d3)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_UDPCL_PEER_4_ENABLE)
+    UdpDialectType d4 = UdpDialectType::RFC7122;
+#if defined(CONFIG_MUON_UDPCL_PEER_4_DIALECT_DRAFT04)
+    d4 = UdpDialectType::DRAFT_04;
+#endif
+    if (addPeer(CONFIG_MUON_UDPCL_PEER_4_MIN_NODE, CONFIG_MUON_UDPCL_PEER_4_MAX_NODE,
+                CONFIG_MUON_UDPCL_PEER_4_IP, CONFIG_MUON_UDPCL_PEER_4_PORT, d4)) {
+        loaded++;
+    }
+#endif
+
+    return loaded;
+}
+
 void UdpConvergenceLayer::setKeepaliveIntervalSec(uint32_t seconds) {
     if (seconds < 15) {
         seconds = 15; // RFC 7122 Section 3.4: MUST NOT be shorter than 15 seconds
@@ -89,9 +199,10 @@ void UdpConvergenceLayer::setDialect(IUdpDialect* dialect) {
     _dialect = dialect ? dialect : &_defaultDialect;
 }
 
-bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) {
+bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     (void)qos;
-    if (!_socket || !_socket->isOpen() || bundleHandle == GGG_INVALID_HANDLE || _remoteIp[0] == '\0') {
+    (void)destNode;
+    if (!_socket || !_socket->isOpen() || bundleHandle == GGG_INVALID_HANDLE || !_storage) {
         ggg::system::SystemEvent failEvt = {};
         failEvt.type = MUON_EVT_TX_FAILURE;
         failEvt.source = _linkId;
@@ -100,7 +211,42 @@ bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
         return false;
     }
 
-    int datagramLen = _dialect->formatBundle(_storage, bundleHandle, _txBuffer, sizeof(_txBuffer));
+    const char* targetIp = _remoteIp;
+    uint16_t targetPort = _remotePort;
+    IUdpDialect* targetDialect = _dialect;
+
+    // Inspect bundle header to extract destination node for multi-peer routing
+    bpa::StorageInputStream inStream(*_storage, bundleHandle);
+    bpa::BundleHeader header;
+    size_t payloadLength = 0;
+    if (bpa::CBORSerializer::deserializeBundleHeader(inStream, header, payloadLength)) {
+        const UdpPeerEntry* peer = findPeer(header.destination.nodeNbr);
+        if (peer != nullptr) {
+            targetIp = peer->ip;
+            targetPort = peer->port;
+            targetDialect = (peer->dialect == UdpDialectType::DRAFT_04) ?
+                static_cast<IUdpDialect*>(&_draft04Dialect) :
+                static_cast<IUdpDialect*>(&_rfc7122Dialect);
+        }
+    }
+
+#if defined(CONFIG_MUON_UDPCL_DEFAULT_PEER_IP)
+    if (targetIp[0] == '\0') {
+        targetIp = CONFIG_MUON_UDPCL_DEFAULT_PEER_IP;
+        targetPort = CONFIG_MUON_UDPCL_DEFAULT_PEER_PORT;
+    }
+#endif
+
+    if (targetIp[0] == '\0') {
+        ggg::system::SystemEvent failEvt = {};
+        failEvt.type = MUON_EVT_TX_FAILURE;
+        failEvt.source = _linkId;
+        failEvt.payload.u32[0] = bundleHandle;
+        ggg::system::SystemBus::getInstance().publish(failEvt);
+        return false;
+    }
+
+    int datagramLen = targetDialect->formatBundle(_storage, bundleHandle, _txBuffer, sizeof(_txBuffer));
     if (datagramLen <= 0) {
         MUON_LOG_LN("[UDPCL] formatBundle failed");
         ggg::system::SystemEvent failEvt = {};
@@ -111,7 +257,7 @@ bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
         return false;
     }
 
-    int sent = _socket->sendTo(_txBuffer, static_cast<size_t>(datagramLen), _remoteIp, _remotePort);
+    int sent = _socket->sendTo(_txBuffer, static_cast<size_t>(datagramLen), targetIp, targetPort);
     if (sent != datagramLen) {
         MUON_LOG_LN("[UDPCL] sendTo failed");
         ggg::system::SystemEvent failEvt = {};

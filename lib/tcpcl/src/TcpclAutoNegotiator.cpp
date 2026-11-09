@@ -59,7 +59,7 @@ bool TcpclAutoNegotiator::processRxBytes(const uint8_t* rxData,
                                          size_t& txLen,
                                          ggg::hal::StorageHandle_t& completedBundle) {
     txLen = 0;
-    completedBundle = 0;
+    completedBundle = GGG_INVALID_HANDLE;
     if (!rxData || rxLen == 0) return true;
 
     size_t offset = 0;

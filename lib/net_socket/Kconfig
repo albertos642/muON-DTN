@@ -5,11 +5,10 @@
 # @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
 # @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
 
-menu "muON Network Socket Abstraction"
-    config MUON_NET_SOCKETS
-        bool "Enable Zero-Malloc Socket Abstraction"
-        default y
-        help
-          Enables BSD socket abstraction (UdpSocket, TcpSocket, TcpServer)
-          for UDPCL and TCPCLv4 convergence layers.
-endmenu
+menuconfig MUON_NET_SOCKETS
+    bool "Zero-Malloc Network Socket Abstraction (BSD/LwIP)"
+    default n
+    depends on CHIP_ESP32S3 || GGG_TARGET_NATIVE || BOARD_CUSTOM
+    help
+      Enables BSD/LwIP socket abstraction (UdpSocket, TcpSocket, TcpServer)
+      for UDPCL and TCPCL convergence layers.

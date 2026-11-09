@@ -113,8 +113,18 @@ void UartCobsConvergenceLayer::feedWireByte(uint8_t wireByte) {
                 uint16_t computedCrc = Crc16Ccitt::update(_runningRxCrc, _syncBuffer, 4);
                 uint16_t receivedCrc = ((uint16_t)_syncBuffer[4] << 8) | _syncBuffer[5];
                 if (computedCrc == receivedCrc) {
+                    bool wasConnected = _isHostConnected;
                     _isHostConnected = true;
                     _lastSyncRxMs = getNowMs();
+
+                    if (!wasConnected) {
+                        ggg::system::SystemEvent hostEv = {};
+                        hostEv.type = muon::events::MUON_EVT_HOST_STATE;
+                        hostEv.source = _linkId;
+                        hostEv.payload.u32[0] = _linkId;
+                        hostEv.payload.u32[1] = 1; // Connected
+                        ggg::system::SystemBus::getInstance().publish(hostEv);
+                    }
 
                     uint32_t dtnTime = ((uint32_t)_syncBuffer[0] << 24) |
                                        ((uint32_t)_syncBuffer[1] << 16) |
@@ -219,6 +229,17 @@ void UartCobsConvergenceLayer::feedWireByte(uint8_t wireByte) {
 
 void UartCobsConvergenceLayer::tick() {
     uint32_t now = getNowMs();
+
+    if (_isHostConnected && _lastSyncRxMs > 0 && (now - _lastSyncRxMs >= 12000)) {
+        _isHostConnected = false;
+        ggg::system::SystemEvent hostEv = {};
+        hostEv.type = muon::events::MUON_EVT_HOST_STATE;
+        hostEv.source = _linkId;
+        hostEv.payload.u32[0] = _linkId;
+        hostEv.payload.u32[1] = 0; // Disconnected
+        ggg::system::SystemBus::getInstance().publish(hostEv);
+    }
+
     if (_timeSyncEnabled) {
         if (_lastSyncReqMs == 0 || (now - _lastSyncReqMs >= 5000)) {
             _lastSyncReqMs = now;
@@ -260,8 +281,9 @@ void UartCobsConvergenceLayer::txBlockFlush() {
     }
 }
 
-bool UartCobsConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) {
-    (void)qos; // Best effort on serial as per paper
+bool UartCobsConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
+    (void)qos;
+    (void)destNode;
     if (_outStream == nullptr || _storage == nullptr) {
         return false;
     }

@@ -7,6 +7,8 @@
 
 menuconfig MUON_UART_COBS_CL_ENABLED
     bool "Enable UART-COBS Convergence Layer (UARTCL-COBS)"
+    default y if MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY
+    default n if MUON_NODE_ROLE_A || MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
     default y
     help
       Enables the COBS-framed UART Convergence Layer (L2.5) with CRC-16 CCITT-FALSE.

@@ -29,7 +29,7 @@ config MUON_BPA_MAX_RETRIES
 
 config MUON_BPA_LOCAL_NODE_ID
     int "Default local node number (IPN schema)"
-    default 1
+    default MUON_LOCAL_NODE_ID
     help
       Default local node number used in IPN endpoint identifiers (e.g. ipn:1.1).
 

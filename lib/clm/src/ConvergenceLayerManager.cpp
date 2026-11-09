@@ -69,7 +69,7 @@ IConvergenceLayer* ConvergenceLayerManager::getAdapter(uint8_t linkId) const {
     return nullptr;
 }
 
-bool ConvergenceLayerManager::transmit(uint8_t linkId, ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) {
+bool ConvergenceLayerManager::transmit(uint8_t linkId, ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     if (bundleHandle == GGG_INVALID_HANDLE) {
         return false;
     }
@@ -77,7 +77,7 @@ bool ConvergenceLayerManager::transmit(uint8_t linkId, ggg::hal::StorageHandle_t
     if (!adapter) {
         return false;
     }
-    return adapter->transmitBundle(bundleHandle, qos);
+    return adapter->transmitBundle(bundleHandle, qos, destNode);
 }
 
 void ConvergenceLayerManager::tickAll() {
@@ -152,7 +152,7 @@ void ConvergenceLayerManager::onEvent(const ggg::system::SystemEvent& event) {
                     MUON_LOG_U32(targetLinkId);
                     MUON_LOG_LN("...");
 
-                    bool txOk = transmit(targetLinkId, bundleHandle, qos);
+                    bool txOk = transmit(targetLinkId, bundleHandle, qos, header.destination.nodeNbr);
                     if (!txOk) {
                         MUON_LOG_STR("[CLM] ERROR: Adapter Link ID ");
                         MUON_LOG_U32(targetLinkId);

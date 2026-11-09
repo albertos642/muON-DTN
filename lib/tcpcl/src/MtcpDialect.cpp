@@ -67,7 +67,7 @@ bool MtcpDialect::processRxBytes(const uint8_t* rxData,
     (void)txBuf;
     (void)maxTxLen;
     txLen = 0;
-    completedBundle = 0;
+    completedBundle = GGG_INVALID_HANDLE;
     if (!rxData || rxLen == 0 || _state != State::ESTABLISHED) return true;
 
     size_t offset = 0;

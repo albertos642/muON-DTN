@@ -27,6 +27,7 @@ TcpclV3Dialect::TcpclV3Dialect(const char* localNodeId, uint16_t keepaliveSec)
       _rxPhase(RxPhase::CONTACT_MAGIC),
       _rxHeaderByte(0),
       _rxFlags(0),
+      _peerKeepalive(0),
       _rxExpectedLen(0),
       _rxAccumulated(0),
       _sdnvBufLen(0),
@@ -49,6 +50,7 @@ void TcpclV3Dialect::reset() {
     _rxPhase = RxPhase::CONTACT_MAGIC;
     _rxHeaderByte = 0;
     _rxFlags = 0;
+    _peerKeepalive = 0;
     _rxExpectedLen = 0;
     _rxAccumulated = 0;
     _sdnvBufLen = 0;
@@ -63,12 +65,14 @@ void TcpclV3Dialect::onConnected(bool isActive, uint8_t* txBuf, size_t maxTxLen,
     _state = State::WAIT_CONTACT_HDR;
     txLen = 0;
 
-    if (_isActiveRole && txBuf && maxTxLen >= 6) {
-        // Send Contact Header: "dtn!" (4B) + Version 3 (1B) + Flags (1B) + EID Length SDNV + EID String
+    if (_isActiveRole && txBuf && maxTxLen >= 8) {
+        // Send Contact Header: "dtn!" (4B) + Version 3 (1B) + Flags (1B) + Keepalive (2B) + EID Length SDNV + EID String
         memcpy(txBuf, TCPCL_MAGIC, 4);
         txBuf[4] = TCPCL_VERSION_3;
         txBuf[5] = 0x00; // Flags: ACK_REQ=0, FRAG_OK=0
-        txLen = 6;
+        txBuf[6] = static_cast<uint8_t>((_keepaliveSec >> 8) & 0xFF);
+        txBuf[7] = static_cast<uint8_t>(_keepaliveSec & 0xFF);
+        txLen = 8;
 
         size_t eidLen = strlen(_localNodeId);
         uint8_t sdnvTmp[10];
@@ -90,7 +94,7 @@ bool TcpclV3Dialect::processRxBytes(const uint8_t* rxData,
                                     size_t& txLen,
                                     ggg::hal::StorageHandle_t& completedBundle) {
     txLen = 0;
-    completedBundle = 0;
+    completedBundle = GGG_INVALID_HANDLE;
     if (!rxData || rxLen == 0) return true;
 
     size_t offset = 0;
@@ -118,8 +122,17 @@ bool TcpclV3Dialect::processRxBytes(const uint8_t* rxData,
                 _rxPhase = RxPhase::CONTACT_FLAGS;
             } else if (_rxPhase == RxPhase::CONTACT_FLAGS) {
                 _rxFlags = rxData[offset++];
-                _rxPhase = RxPhase::CONTACT_EID_LEN;
-                _sdnvBufLen = 0;
+                _rxPhase = RxPhase::CONTACT_KEEPALIVE;
+                _rxAccumulated = 0;
+            } else if (_rxPhase == RxPhase::CONTACT_KEEPALIVE) {
+                if (_rxAccumulated == 0) {
+                    _peerKeepalive = static_cast<uint16_t>(rxData[offset++]) << 8;
+                    _rxAccumulated = 1;
+                } else {
+                    _peerKeepalive |= static_cast<uint16_t>(rxData[offset++]);
+                    _rxPhase = RxPhase::CONTACT_EID_LEN;
+                    _sdnvBufLen = 0;
+                }
             } else if (_rxPhase == RxPhase::CONTACT_EID_LEN) {
                 uint8_t b = rxData[offset++];
                 if (_sdnvBufLen < sizeof(_sdnvBuf)) {
@@ -150,11 +163,13 @@ bool TcpclV3Dialect::processRxBytes(const uint8_t* rxData,
                     _state = State::ESTABLISHED;
 
                     // If passive, send Contact Header in response
-                    if (!_isActiveRole && txBuf && maxTxLen >= 6) {
+                    if (!_isActiveRole && txBuf && maxTxLen >= 8) {
                         memcpy(txBuf, TCPCL_MAGIC, 4);
                         txBuf[4] = TCPCL_VERSION_3;
                         txBuf[5] = 0x00;
-                        txLen = 6;
+                        txBuf[6] = static_cast<uint8_t>((_keepaliveSec >> 8) & 0xFF);
+                        txBuf[7] = static_cast<uint8_t>(_keepaliveSec & 0xFF);
+                        txLen = 8;
 
                         size_t eidLen = strlen(_localNodeId);
                         uint8_t sdnvTmp[10];

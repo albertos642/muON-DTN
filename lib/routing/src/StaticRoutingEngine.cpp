@@ -150,6 +150,22 @@ size_t StaticRoutingEngine::initFromKconfig() {
         loaded++;
     }
 #endif
+
+#if defined(CONFIG_MUON_ROUTING_ROUTE_5_ENABLE)
+    if (addRangeRoute(CONFIG_MUON_ROUTING_ROUTE_5_MIN_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_5_MAX_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_5_LINK_ID)) {
+        loaded++;
+    }
+#endif
+
+#if defined(CONFIG_MUON_ROUTING_ROUTE_6_ENABLE)
+    if (addRangeRoute(CONFIG_MUON_ROUTING_ROUTE_6_MIN_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_6_MAX_NODE,
+                      CONFIG_MUON_ROUTING_ROUTE_6_LINK_ID)) {
+        loaded++;
+    }
+#endif
 #endif // CONFIG_MUON_ROUTING_KCONFIG_PRECONFIG_ENABLE
 
     return loaded;
