@@ -174,6 +174,22 @@ public:
 
     float getRSSI() const override { return -85.0f; }
     float getSNR() const override { return 8.0f; }
+
+    void forceStandby() override {
+        _isReceiving = false;
+    }
+
+    bool reconfigure(float freqMHz, uint8_t sf, float bwKHz, uint8_t cr) override {
+        _config.frequencyMHz = freqMHz;
+        _config.spreadingFactor = sf;
+        _config.bandwidthKHz = bwKHz;
+        _config.codingRate = cr;
+        return true;
+    }
+
+    bool isChannelClear() override {
+        return true;
+    }
 };
 
 } // namespace lora

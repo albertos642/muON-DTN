@@ -164,6 +164,37 @@ uint32_t RadioLibLoRaModem::getTimeOnAirMs(size_t packetLength) const {
     return LoRaDutyCycleTokenBucket::calculateAnalyticalToAMs(_lastConfig, packetLength);
 }
 
+bool RadioLibLoRaModem::reconfigure(float freqMHz, uint8_t sf, float bwKHz, uint8_t cr) {
+    gggSpiLock();
+    _radio.standby();
+    if (freqMHz > 0 && freqMHz != _lastConfig.frequencyMHz) {
+        _radio.setFrequency(freqMHz);
+        _lastConfig.frequencyMHz = freqMHz;
+    }
+    if (sf >= 6 && sf <= 12 && sf != _lastConfig.spreadingFactor) {
+        _radio.setSpreadingFactor(sf);
+        _lastConfig.spreadingFactor = sf;
+    }
+    if (bwKHz > 0 && bwKHz != _lastConfig.bandwidthKHz) {
+        _radio.setBandwidth(bwKHz);
+        _lastConfig.bandwidthKHz = bwKHz;
+    }
+    if (cr >= 5 && cr <= 8 && cr != _lastConfig.codingRate) {
+        _radio.setCodingRate(cr);
+        _lastConfig.codingRate = cr;
+    }
+    gggSpiUnlock();
+    return true;
+}
+
+bool RadioLibLoRaModem::isChannelClear() {
+    gggSpiLock();
+    _radio.standby();
+    int16_t state = _radio.scanChannel();
+    gggSpiUnlock();
+    return (state == RADIOLIB_CHANNEL_FREE);
+}
+
 } // namespace lora
 } // namespace muon
 

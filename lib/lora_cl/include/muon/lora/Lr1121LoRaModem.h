@@ -87,6 +87,8 @@ public:
     uint32_t getTimeOnAirMs(size_t packetLength) const override;
     float getRSSI() const override { return _cachedRssi; }
     float getSNR() const override { return _cachedSnr; }
+    bool reconfigure(float freqMHz, uint8_t sf, float bwKHz, uint8_t cr) override;
+    bool isChannelClear() override;
     bool isRxInProgress() const { return _currentAction == Action::RX_IN_PROGRESS; }
     void logDiagnostics();
 };

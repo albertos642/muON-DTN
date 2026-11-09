@@ -95,6 +95,22 @@ public:
      * @brief Forces the transceiver into standby and resets active TX/RX state machines.
      */
     virtual void forceStandby() {}
+
+    /**
+     * @brief Reconfigures modem RF modulation parameters on the fly.
+     */
+    virtual bool reconfigure(float freqMHz, uint8_t sf, float bwKHz, uint8_t cr) {
+        (void)freqMHz; (void)sf; (void)bwKHz; (void)cr;
+        return true;
+    }
+
+    /**
+     * @brief Performs Channel Activity Detection (CAD / Clear Channel Assessment).
+     * @return true if channel is clear, false if preamble or activity is detected.
+     */
+    virtual bool isChannelClear() {
+        return true;
+    }
 };
 
 } // namespace lora

@@ -689,6 +689,67 @@ void Lr1121LoRaModem::logDiagnostics() {
 
 }
 
+bool Lr1121LoRaModem::reconfigure(float freqMHz, uint8_t sf, float bwKHz, uint8_t cr) {
+    setStandby(0x01);
+    if (freqMHz > 0 && freqMHz != _config.frequencyMHz) {
+        _config.frequencyMHz = freqMHz;
+        uint32_t freqHz = static_cast<uint32_t>(freqMHz * 1000000.0f);
+        uint8_t setFreq[6] = {
+            0x02, 0x0B,
+            static_cast<uint8_t>((freqHz >> 24) & 0xFF),
+            static_cast<uint8_t>((freqHz >> 16) & 0xFF),
+            static_cast<uint8_t>((freqHz >> 8) & 0xFF),
+            static_cast<uint8_t>(freqHz & 0xFF)
+        };
+        sendCommand(setFreq, 6);
+    }
+    bool modChanged = false;
+    if (sf >= 6 && sf <= 12 && sf != _config.spreadingFactor) {
+        _config.spreadingFactor = sf;
+        modChanged = true;
+    }
+    if (bwKHz > 0 && bwKHz != _config.bandwidthKHz) {
+        _config.bandwidthKHz = bwKHz;
+        modChanged = true;
+    }
+    if (cr >= 5 && cr <= 8 && cr != _config.codingRate) {
+        _config.codingRate = cr;
+        modChanged = true;
+    }
+    if (modChanged) {
+        uint8_t bwParam = 0x05; // 250 kHz
+        if (_config.bandwidthKHz <= 62.5f) bwParam = 0x03;
+        else if (_config.bandwidthKHz <= 125.0f) bwParam = 0x04;
+        else if (_config.bandwidthKHz <= 250.0f) bwParam = 0x05;
+        else bwParam = 0x06; // 500 kHz
+
+        uint8_t crParam = 0x01; // CR 4/5
+        if (_config.codingRate == 6) crParam = 0x02;
+        else if (_config.codingRate == 7) crParam = 0x03;
+        else if (_config.codingRate >= 8) crParam = 0x04;
+
+        uint8_t ldroParam = (_config.spreadingFactor >= 11) ? 0x01 : 0x00;
+
+        uint8_t setModParams[6] = {
+            0x02, 0x0F,
+            _config.spreadingFactor,
+            bwParam,
+            crParam,
+            ldroParam
+        };
+        sendCommand(setModParams, 6);
+    }
+    return true;
+}
+
+bool Lr1121LoRaModem::isChannelClear() {
+    uint8_t getRssi[2] = {0x02, 0x05};
+    uint8_t rawRssi = 0;
+    readCommand(getRssi, 2, &rawRssi, 1);
+    float instRssi = -static_cast<float>(rawRssi) / 2.0f;
+    return (instRssi < -95.0f);
+}
+
 } // namespace lora
 } // namespace muon
 

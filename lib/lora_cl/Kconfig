@@ -7,6 +7,7 @@
 
 menuconfig MUON_LORA_CL_ENABLED
     bool "Enable LoRa Convergence Layer (LoRaCL)"
+    default y if MUON_NODE_ROLE_A || MUON_NODE_ROLE_B || MUON_NODE_ROLE_ESP32S3_GATEWAY || MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
     default y
     help
       Enables the LoRa Convergence Layer (L2.5) for long-range DTN bundle transfers.
@@ -132,10 +133,16 @@ if MUON_LORA_CL_ENABLED
     endif
 
     config MUON_LORA_FREQ_MHZ
-        int "Carrier Frequency (MHz)"
+        int "Carrier Frequency (MHz) [Legacy]"
         default 868
         help
           Standard European SRD band frequency (868 MHz) or 434 MHz.
+
+    config MUON_LORA_FREQ_KHZ
+        int "Carrier Frequency (kHz)"
+        default 868000
+        help
+          Carrier frequency in kHz (e.g. 868100 for 868.10 MHz, 868300 for 868.30 MHz).
 
     config MUON_LORA_SF
         int "Spreading Factor (SF)"
@@ -173,5 +180,135 @@ if MUON_LORA_CL_ENABLED
         default 3000
         help
           Timeout waiting for BDL_XFER_ACK in Notified Service Class.
+
+    menu "LoRa Block-ACK Collision Avoidance"
+        config MUON_LORA_ACK_BACKOFF_ENABLED
+            bool "Enable Desynchronized Block-ACK Backoff / Jitter"
+            default y
+            help
+              Enforces randomized or role-based delay before transmitting BDL_XFER_ACK,
+              preventing destructive over-the-air packet collisions when multiple gateways
+              receive the same bundle transmission simultaneously.
+
+        config MUON_LORA_ACK_BACKOFF_MIN_MS
+            int "Minimum Block-ACK Backoff Delay (ms)"
+            depends on MUON_LORA_ACK_BACKOFF_ENABLED
+            default 10
+            help
+              Minimum delay in milliseconds before transmitting ACK.
+
+        config MUON_LORA_ACK_BACKOFF_MAX_MS
+            int "Maximum Block-ACK Backoff Delay (ms)"
+            depends on MUON_LORA_ACK_BACKOFF_ENABLED
+            default 30
+            help
+              Maximum delay in milliseconds before transmitting ACK.
+
+        config MUON_LORA_CAD_ENABLED
+            bool "Enable Channel Activity Detection (CAD / Clear Channel Assessment) before ACK"
+            default n
+            help
+              Queries transceiver hardware to verify channel is clear before transmitting ACK.
+    endmenu
+
+    menu "Parametric Node Modulation Table (Orthogonal Multi-Channel Routing)"
+        config MUON_LORA_MODULATION_TABLE_ENABLED
+            bool "Enable Dynamic Modulation Profile Table"
+            default y if MUON_NODE_ROLE_A
+            default n
+            help
+              Allows configuring per-destination node RF parameters (frequency, SF, BW, CR),
+              enabling orthogonal simultaneous communications on different channels.
+
+        config MUON_LORA_MOD_ENTRY_1_ENABLE
+            bool "Enable Modulation Entry 1"
+            depends on MUON_LORA_MODULATION_TABLE_ENABLED
+            default y if MUON_NODE_ROLE_A
+
+        config MUON_LORA_MOD_ENTRY_1_NODE
+            int "Entry 1: Target Destination Node (IPN)"
+            depends on MUON_LORA_MOD_ENTRY_1_ENABLE
+            default 268500003
+
+        config MUON_LORA_MOD_ENTRY_1_FREQ_KHZ
+            int "Entry 1: Carrier Frequency (kHz)"
+            depends on MUON_LORA_MOD_ENTRY_1_ENABLE
+            default 868100
+
+        config MUON_LORA_MOD_ENTRY_1_SF
+            int "Entry 1: Spreading Factor (SF)"
+            depends on MUON_LORA_MOD_ENTRY_1_ENABLE
+            default 8
+
+        config MUON_LORA_MOD_ENTRY_1_BW_KHZ
+            int "Entry 1: Bandwidth (kHz)"
+            depends on MUON_LORA_MOD_ENTRY_1_ENABLE
+            default 125
+
+        config MUON_LORA_MOD_ENTRY_1_CR
+            int "Entry 1: Coding Rate denominator (5=4/5)"
+            depends on MUON_LORA_MOD_ENTRY_1_ENABLE
+            default 5
+
+        config MUON_LORA_MOD_ENTRY_2_ENABLE
+            bool "Enable Modulation Entry 2"
+            depends on MUON_LORA_MODULATION_TABLE_ENABLED
+            default y if MUON_NODE_ROLE_A
+
+        config MUON_LORA_MOD_ENTRY_2_NODE
+            int "Entry 2: Target Destination Node (IPN)"
+            depends on MUON_LORA_MOD_ENTRY_2_ENABLE
+            default 268500004
+
+        config MUON_LORA_MOD_ENTRY_2_FREQ_KHZ
+            int "Entry 2: Carrier Frequency (kHz)"
+            depends on MUON_LORA_MOD_ENTRY_2_ENABLE
+            default 868300
+
+        config MUON_LORA_MOD_ENTRY_2_SF
+            int "Entry 2: Spreading Factor (SF)"
+            depends on MUON_LORA_MOD_ENTRY_2_ENABLE
+            default 9
+
+        config MUON_LORA_MOD_ENTRY_2_BW_KHZ
+            int "Entry 2: Bandwidth (kHz)"
+            depends on MUON_LORA_MOD_ENTRY_2_ENABLE
+            default 250
+
+        config MUON_LORA_MOD_ENTRY_2_CR
+            int "Entry 2: Coding Rate denominator (5=4/5)"
+            depends on MUON_LORA_MOD_ENTRY_2_ENABLE
+            default 5
+
+        config MUON_LORA_MOD_ENTRY_3_ENABLE
+            bool "Enable Modulation Entry 3"
+            depends on MUON_LORA_MODULATION_TABLE_ENABLED
+            default y if MUON_NODE_ROLE_A
+
+        config MUON_LORA_MOD_ENTRY_3_NODE
+            int "Entry 3: Target Destination Node (IPN)"
+            depends on MUON_LORA_MOD_ENTRY_3_ENABLE
+            default 268484800
+
+        config MUON_LORA_MOD_ENTRY_3_FREQ_KHZ
+            int "Entry 3: Carrier Frequency (kHz)"
+            depends on MUON_LORA_MOD_ENTRY_3_ENABLE
+            default 868300
+
+        config MUON_LORA_MOD_ENTRY_3_SF
+            int "Entry 3: Spreading Factor (SF)"
+            depends on MUON_LORA_MOD_ENTRY_3_ENABLE
+            default 9
+
+        config MUON_LORA_MOD_ENTRY_3_BW_KHZ
+            int "Entry 3: Bandwidth (kHz)"
+            depends on MUON_LORA_MOD_ENTRY_3_ENABLE
+            default 250
+
+        config MUON_LORA_MOD_ENTRY_3_CR
+            int "Entry 3: Coding Rate denominator (5=4/5)"
+            depends on MUON_LORA_MOD_ENTRY_3_ENABLE
+            default 5
+    endmenu
 
 endif

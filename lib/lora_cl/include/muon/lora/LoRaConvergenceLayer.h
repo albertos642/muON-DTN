@@ -28,6 +28,14 @@ namespace lora {
 
 typedef uint32_t (*LoRaTimeProviderFn)();
 
+struct NodeModulationProfile {
+    uint32_t destNode;
+    float    freqMHz;
+    uint8_t  sf;
+    float    bwKHz;
+    uint8_t  cr;
+};
+
 class LoRaConvergenceLayer : public clm::IConvergenceLayer, public IModemCallback {
 public:
     enum class TxState {
@@ -73,6 +81,12 @@ private:
     uint32_t _txAckStartTimeMs;
     uint32_t _txSegmentStartTimeMs;
 
+    // Modulation Profile Table (Orthogonal channels)
+    static constexpr size_t MAX_MOD_PROFILES = 4;
+    NodeModulationProfile _modProfiles[MAX_MOD_PROFILES];
+    size_t _modProfilesCount;
+    bool   _isReconfigured;
+
     // RX state machine
     RxState _rxState;
     ggg::hal::StorageHandle_t _rxBundleHandle;
@@ -88,6 +102,13 @@ private:
     uint32_t _controlFrameStartTimeMs;
     uint8_t  _ctrlBuffer[4];
     ggg::hal::StorageHandle_t _pendingRxBundleHandle;
+
+    // ACK Backoff / Jitter to prevent packet collision
+    bool     _pendingAck;
+    uint8_t  _pendingAckSession;
+    uint32_t _pendingAckDeadlineMs;
+    uint32_t _ackBackoffMinMs;
+    uint32_t _ackBackoffMaxMs;
 
     int16_t  _lastRssi;
     int8_t   _lastSnr;
@@ -109,6 +130,13 @@ public:
 
     bool begin();
 
+    bool addModulationProfile(uint32_t destNode, float freqMHz, uint8_t sf, float bwKHz, uint8_t cr);
+    const NodeModulationProfile* findModulationProfile(uint32_t destNode) const;
+    void setAckBackoffRange(uint32_t minMs, uint32_t maxMs) {
+        _ackBackoffMinMs = minMs;
+        _ackBackoffMaxMs = maxMs;
+    }
+
     void setTimeProvider(LoRaTimeProviderFn fn) {
         _timeProvider = fn;
     }
@@ -128,7 +156,7 @@ public:
 
     // IConvergenceLayer interface
     uint8_t getLinkId() const override;
-    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) override;
+    bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 
     // IModemCallback interface

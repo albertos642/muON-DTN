@@ -11,6 +11,10 @@
 #include "muon/common/Logger.h"
 #include <string.h>
 
+#if __has_include("autoconf.h")
+#include "autoconf.h"
+#endif
+
 namespace muon {
 namespace lora {
 
@@ -41,6 +45,8 @@ LoRaConvergenceLayer::LoRaConvergenceLayer(uint8_t linkId,
       _txSessionId(0),
       _txAckStartTimeMs(0),
       _txSegmentStartTimeMs(0),
+      _modProfilesCount(0),
+      _isReconfigured(false),
       _rxState(RxState::IDLE),
       _rxBundleHandle(GGG_INVALID_HANDLE),
       _rxSessionId(0),
@@ -51,6 +57,19 @@ LoRaConvergenceLayer::LoRaConvergenceLayer(uint8_t linkId,
       _sendingControlFrame(false),
       _controlFrameStartTimeMs(0),
       _pendingRxBundleHandle(GGG_INVALID_HANDLE),
+      _pendingAck(false),
+      _pendingAckSession(0),
+      _pendingAckDeadlineMs(0),
+#if defined(CONFIG_MUON_LORA_ACK_BACKOFF_MIN_MS)
+      _ackBackoffMinMs(CONFIG_MUON_LORA_ACK_BACKOFF_MIN_MS),
+#else
+      _ackBackoffMinMs(0),
+#endif
+#if defined(CONFIG_MUON_LORA_ACK_BACKOFF_MAX_MS)
+      _ackBackoffMaxMs(CONFIG_MUON_LORA_ACK_BACKOFF_MAX_MS),
+#else
+      _ackBackoffMaxMs(0),
+#endif
       _lastRssi(-120),
       _lastSnr(0) {
     memset(_rxSegmentBitmask, 0, sizeof(_rxSegmentBitmask));
@@ -67,7 +86,68 @@ bool LoRaConvergenceLayer::begin() {
     if (ok) {
         _modem->startReceive();
     }
+
+#if defined(CONFIG_MUON_LORA_MOD_ENTRY_1_ENABLE)
+    addModulationProfile(
+        CONFIG_MUON_LORA_MOD_ENTRY_1_NODE,
+        static_cast<float>(CONFIG_MUON_LORA_MOD_ENTRY_1_FREQ_KHZ) / 1000.0f,
+        static_cast<uint8_t>(CONFIG_MUON_LORA_MOD_ENTRY_1_SF),
+        static_cast<float>(CONFIG_MUON_LORA_MOD_ENTRY_1_BW_KHZ),
+        static_cast<uint8_t>(CONFIG_MUON_LORA_MOD_ENTRY_1_CR)
+    );
+#endif
+#if defined(CONFIG_MUON_LORA_MOD_ENTRY_2_ENABLE)
+    addModulationProfile(
+        CONFIG_MUON_LORA_MOD_ENTRY_2_NODE,
+        static_cast<float>(CONFIG_MUON_LORA_MOD_ENTRY_2_FREQ_KHZ) / 1000.0f,
+        static_cast<uint8_t>(CONFIG_MUON_LORA_MOD_ENTRY_2_SF),
+        static_cast<float>(CONFIG_MUON_LORA_MOD_ENTRY_2_BW_KHZ),
+        static_cast<uint8_t>(CONFIG_MUON_LORA_MOD_ENTRY_2_CR)
+    );
+#endif
+#if defined(CONFIG_MUON_LORA_MOD_ENTRY_3_ENABLE)
+    addModulationProfile(
+        CONFIG_MUON_LORA_MOD_ENTRY_3_NODE,
+        static_cast<float>(CONFIG_MUON_LORA_MOD_ENTRY_3_FREQ_KHZ) / 1000.0f,
+        static_cast<uint8_t>(CONFIG_MUON_LORA_MOD_ENTRY_3_SF),
+        static_cast<float>(CONFIG_MUON_LORA_MOD_ENTRY_3_BW_KHZ),
+        static_cast<uint8_t>(CONFIG_MUON_LORA_MOD_ENTRY_3_CR)
+    );
+#endif
+
     return ok;
+}
+
+bool LoRaConvergenceLayer::addModulationProfile(uint32_t destNode, float freqMHz, uint8_t sf, float bwKHz, uint8_t cr) {
+    if (_modProfilesCount >= MAX_MOD_PROFILES) {
+        return false;
+    }
+    _modProfiles[_modProfilesCount].destNode = destNode;
+    _modProfiles[_modProfilesCount].freqMHz = freqMHz;
+    _modProfiles[_modProfilesCount].sf = sf;
+    _modProfiles[_modProfilesCount].bwKHz = bwKHz;
+    _modProfiles[_modProfilesCount].cr = cr;
+    _modProfilesCount++;
+
+    MUON_LOG_STR("[LoRaCL] Registered Modulation Profile for Node ");
+    MUON_LOG_U32(destNode);
+    MUON_LOG_STR(": ");
+    MUON_LOG_FLOAT(freqMHz, 2);
+    MUON_LOG_STR(" MHz, SF=");
+    MUON_LOG_U32(sf);
+    MUON_LOG_STR(", BW=");
+    MUON_LOG_FLOAT(bwKHz, 1);
+    MUON_LOG_LN(" kHz");
+    return true;
+}
+
+const NodeModulationProfile* LoRaConvergenceLayer::findModulationProfile(uint32_t destNode) const {
+    for (size_t i = 0; i < _modProfilesCount; i++) {
+        if (_modProfiles[i].destNode == destNode) {
+            return &_modProfiles[i];
+        }
+    }
+    return nullptr;
 }
 
 uint8_t LoRaConvergenceLayer::getLinkId() const {
@@ -81,7 +161,7 @@ uint32_t LoRaConvergenceLayer::getNowMs() {
     return _internalTickMs;
 }
 
-bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) {
+bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     MUON_LOG_STR("[LoRaCL] transmitBundle: Handle=");
     MUON_LOG_U32(bundleHandle);
     MUON_LOG_STR(", QoS=");
@@ -128,6 +208,33 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
             MUON_LOG_LN("[LoRaCL] ERROR: Duty Cycle budget exhausted! Transmission rejected.");
             return false;
         }
+    }
+
+    // Check destination node for parametric modulation profile
+    if (_modProfilesCount > 0 && destNode != 0) {
+        const NodeModulationProfile* prof = findModulationProfile(destNode);
+        if (prof != nullptr) {
+            MUON_LOG_STR("[LoRaCL] Modulation Profile match for destNode ");
+            MUON_LOG_U32(destNode);
+            MUON_LOG_STR(": ");
+            MUON_LOG_FLOAT(prof->freqMHz, 2);
+            MUON_LOG_STR(" MHz, SF=");
+            MUON_LOG_U32(prof->sf);
+            MUON_LOG_STR(", BW=");
+            MUON_LOG_FLOAT(prof->bwKHz, 1);
+            MUON_LOG_LN(" kHz");
+
+            _modem->reconfigure(prof->freqMHz, prof->sf, prof->bwKHz, prof->cr);
+            _isReconfigured = true;
+        } else if (_isReconfigured) {
+            MUON_LOG_LN("[LoRaCL] No profile match; reverting to default modulation.");
+            _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+            _isReconfigured = false;
+        }
+    } else if (_isReconfigured) {
+        MUON_LOG_LN("[LoRaCL] Reverting to default modulation.");
+        _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+        _isReconfigured = false;
     }
 
     _txBundleHandle = bundleHandle;
@@ -207,6 +314,23 @@ void LoRaConvergenceLayer::sendNextSegment() {
 }
 
 void LoRaConvergenceLayer::sendAck(uint8_t sessionId) {
+    if (_ackBackoffMaxMs > 0) {
+        uint32_t delayMs = _ackBackoffMinMs;
+        if (_ackBackoffMaxMs > _ackBackoffMinMs) {
+            uint32_t range = _ackBackoffMaxMs - _ackBackoffMinMs + 1;
+            delayMs += (getNowMs() % range);
+        }
+        _pendingAck = true;
+        _pendingAckSession = sessionId;
+        _pendingAckDeadlineMs = getNowMs() + delayMs;
+        MUON_LOG_STR("[LoRaCL] Queued BDL_XFER_ACK with backoff delay ");
+        MUON_LOG_U32(delayMs);
+        MUON_LOG_STR(" ms for Session ");
+        MUON_LOG_U32(sessionId);
+        MUON_LOG_LN("...");
+        return;
+    }
+
     _ctrlBuffer[0] = makeControlWord(LORA_TYPE_ACK, 0, sessionId);
     _ctrlBuffer[1] = 0x00; // 2-byte frame for SX1276 explicit header + CRC robustness
     _sendingControlFrame = true;
@@ -283,6 +407,11 @@ void LoRaConvergenceLayer::onTxDone() {
                 // Unreliable: complete immediately
                 MUON_LOG_LN("[LoRaCL] All segments sent (Unreliable QoS) -> TX_SUCCESS.");
                 _txState = TxState::IDLE;
+                if (_isReconfigured) {
+                    _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+                    _isReconfigured = false;
+                    MUON_LOG_LN("[LoRaCL] Restored default listening modulation.");
+                }
                 _modem->startReceive();
 
                 ggg::system::SystemEvent ev = {};
@@ -323,6 +452,16 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
     _lastRssi = static_cast<int16_t>(_modem->getRSSI());
     _lastSnr = static_cast<int8_t>(_modem->getSNR());
 
+    // Publish RF telemetry event to SystemBus
+    ggg::system::SystemEvent rfEv = {};
+    rfEv.type = muon::events::MUON_EVT_RF_TELEMETRY;
+    rfEv.source = _linkId;
+    rfEv.payload.u32[0] = _linkId;
+    int16_t rssiVal = _lastRssi;
+    memcpy(&rfEv.payload.bytes[4], &rssiVal, sizeof(int16_t));
+    rfEv.payload.bytes[6] = static_cast<uint8_t>(_lastSnr);
+    ggg::system::SystemBus::getInstance().publish(rfEv);
+
     MUON_LOG_STR("[LoRaCL] RX packet: len=");
     MUON_LOG_U32(rLen);
     MUON_LOG_STR(" B, RSSI=");
@@ -342,6 +481,11 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
         MUON_LOG_LN("");
         if (_txState == TxState::WAIT_ACK && session == _txSessionId) {
             _txState = TxState::IDLE;
+            if (_isReconfigured) {
+                _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+                _isReconfigured = false;
+                MUON_LOG_LN("[LoRaCL] Restored default listening modulation.");
+            }
             MUON_LOG_LN("[LoRaCL] ACK matched active session! Publishing TX_SUCCESS.");
             ggg::system::SystemEvent ev = {};
             ev.type = muon::events::MUON_EVT_TX_SUCCESS;
@@ -349,6 +493,8 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
             ev.priority = 100;
             ev.payload.u32[0] = _txBundleHandle;
             ggg::system::SystemBus::getInstance().publish(ev);
+        } else {
+            MUON_LOG_LN("[LoRaCL] Duplicate or late ACK received; ignoring gracefully.");
         }
         _modem->startReceive();
         return;
@@ -363,6 +509,11 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
         MUON_LOG_LN("");
         if (_txState != TxState::IDLE && session == _txSessionId) {
             _txState = TxState::IDLE;
+            if (_isReconfigured) {
+                _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+                _isReconfigured = false;
+                MUON_LOG_LN("[LoRaCL] Restored default listening modulation.");
+            }
             ggg::system::SystemEvent ev = {};
             ev.type = muon::events::MUON_EVT_TX_FAILURE;
             ev.source = _linkId;
@@ -476,6 +627,28 @@ void LoRaConvergenceLayer::tick() {
 
     _tokenBucket.update(now);
 
+    if (_pendingAck) {
+        if (now >= _pendingAckDeadlineMs) {
+#if defined(CONFIG_MUON_LORA_CAD_ENABLED)
+            if (_modem != nullptr && !_modem->isChannelClear()) {
+                MUON_LOG_LN("[LoRaCL] CAD: Channel busy before ACK, deferring 20 ms...");
+                _pendingAckDeadlineMs = now + 20;
+            } else
+#endif
+            {
+                _pendingAck = false;
+                _ctrlBuffer[0] = makeControlWord(LORA_TYPE_ACK, 0, _pendingAckSession);
+                _ctrlBuffer[1] = 0x00;
+                _sendingControlFrame = true;
+                _controlFrameStartTimeMs = now;
+                MUON_LOG_STR("[LoRaCL] Sending delayed BDL_XFER_ACK for Session ");
+                MUON_LOG_U32(_pendingAckSession);
+                MUON_LOG_LN("...");
+                _modem->transmitAsync(_ctrlBuffer, 2);
+            }
+        }
+    }
+
     if (_txState == TxState::WAIT_ACK) {
         if (now - _txAckStartTimeMs >= _ackTimeoutMs) {
             MUON_LOG_STR("[LoRaCL] ACK timeout (");
@@ -485,6 +658,11 @@ void LoRaConvergenceLayer::tick() {
             MUON_LOG_LN("! Publishing TX_FAILURE.");
 
             _txState = TxState::IDLE;
+            if (_isReconfigured) {
+                _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+                _isReconfigured = false;
+                MUON_LOG_LN("[LoRaCL] Restored default listening modulation.");
+            }
 
             ggg::system::SystemEvent ev = {};
             ev.type = muon::events::MUON_EVT_TX_FAILURE;
@@ -498,6 +676,11 @@ void LoRaConvergenceLayer::tick() {
         if (_txSegmentStartTimeMs > 0 && (now - _txSegmentStartTimeMs >= 5000)) {
             MUON_LOG_LN("[LoRaCL] WARNING: Segment TX watchdog timeout (5000 ms)! Aborting TX.");
             _txState = TxState::IDLE;
+            if (_isReconfigured) {
+                _modem->reconfigure(_config.frequencyMHz, _config.spreadingFactor, _config.bandwidthKHz, _config.codingRate);
+                _isReconfigured = false;
+                MUON_LOG_LN("[LoRaCL] Restored default listening modulation.");
+            }
             _modem->startReceive();
 
             ggg::system::SystemEvent ev = {};
