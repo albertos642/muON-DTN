@@ -9,6 +9,7 @@
 
 #include "muon/plugins/LedActuatorPlugin.h"
 #include "muon/bpa/BundleAgent.h"
+#include "muon/common/Logger.h"
 
 namespace muon {
 namespace plugins {
@@ -39,16 +40,28 @@ void LedActuatorPlugin::toggle() { setState(!_state); }
 void LedActuatorPlugin::setState(bool high) {
   _state = high;
   _toggleCount++;
+  MUON_LOG_STR("[LedActuator] LED toggled: state=");
+  MUON_LOG_STR(_state ? "HIGH" : "LOW");
+  MUON_LOG_STR(" (toggle count: ");
+  MUON_LOG_U32(_toggleCount);
+  MUON_LOG_LN(")");
 #if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
   digitalWrite(_pin, _state ? HIGH : LOW);
 #endif
+
+  // Synchronize state with StatusLedPlugin via SystemBus for pin-sharing arbitration
+  ggg::system::SystemEvent ledEv = {};
+  ledEv.type = ggg::system::GGG_EVT_STATUS_LED_REQ;
+  ledEv.source = 0x02; // LedActuator source ID
+  ledEv.payload.u32[0] = _state ? 1 : 0;
+  ggg::system::SystemBus::getInstance().publish(ledEv);
 }
 
 void LedActuatorPlugin::onEvent(const ggg::system::SystemEvent &event) {
   if (event.type == muon::events::MUON_EVT_BUNDLE_DELIVERED) {
     // payload.u32[0] = StorageHandle_t
-    // payload.u32[1] = (destNode << 16) | destService
-    uint16_t destService = static_cast<uint16_t>(event.payload.u32[1] & 0xFFFF);
+    // payload.u32[1] = destService (Service Number)
+    uint32_t destService = event.payload.u32[1];
     if (destService == _serviceId) {
       toggle();
 

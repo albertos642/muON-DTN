@@ -1,0 +1,7 @@
+{
+    "name": "muon_plugin_debug",
+    "version": "1.0.0",
+    "description": "muON DTN Diagnostic Debug Plugin",
+    "frameworks": "*",
+    "platforms": "*"
+}

@@ -15,6 +15,8 @@
 #include <esp_log.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <esp_sntp.h>
+#include <time.h>
 #include <nvs_flash.h>
 
 #include <ggg/system/SystemBus.h>
@@ -124,18 +126,41 @@ static muon::lora::Lr1121PinConfig s_lr1121Pins = {
 };
 
 static muon::lora::LoRaConfig s_loraConfig = {
+#if defined(CONFIG_MUON_LORA_FREQ_KHZ) && (CONFIG_MUON_LORA_FREQ_KHZ > 0)
+    .frequencyMHz    = static_cast<float>(CONFIG_MUON_LORA_FREQ_KHZ) / 1000.0f,
+#elif defined(CONFIG_MUON_LORA_FREQ_MHZ)
+    .frequencyMHz    = static_cast<float>(CONFIG_MUON_LORA_FREQ_MHZ),
+#else
     .frequencyMHz    = 868.0f,
+#endif
+#if defined(CONFIG_MUON_LORA_SF)
+    .spreadingFactor = static_cast<uint8_t>(CONFIG_MUON_LORA_SF),
+#else
     .spreadingFactor = 9,
+#endif
+#if defined(CONFIG_MUON_LORA_BW_KHZ)
+    .bandwidthKHz    = static_cast<float>(CONFIG_MUON_LORA_BW_KHZ),
+#else
     .bandwidthKHz    = 250.0f,
+#endif
+#if defined(CONFIG_MUON_LORA_CR)
+    .codingRate      = static_cast<uint8_t>(CONFIG_MUON_LORA_CR),
+#else
     .codingRate      = 5,
+#endif
+#if defined(CONFIG_MUON_LORA_TX_POWER_DBM)
+    .txPowerDbm      = static_cast<int8_t>(CONFIG_MUON_LORA_TX_POWER_DBM),
+#else
     .txPowerDbm      = 14,
+#endif
     .syncWord        = 0x12,
     .preambleLength  = 8
 };
 
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
 static muon::lora::Lr1121LoRaModem s_lr1121Modem(SPI2_HOST, s_lr1121Pins);
 static muon::lora::LoRaConvergenceLayer s_loraCl(
-    0, // Link ID 0 = LoRa
+    CONFIG_MUON_LORA_LINK_ID,
     &s_lr1121Modem,
     &s_ramStorage,
     s_loraConfig,
@@ -143,25 +168,26 @@ static muon::lora::LoRaConvergenceLayer s_loraCl(
     5000, // Reassembly timeout ms
     1000  // ACK timeout ms
 );
+#endif
 
-#if defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY) || defined(CONFIG_MUON_UDPCL_ENABLED)
-// UDP Convergence Layer (Link 1)
+#if defined(CONFIG_MUON_UDPCL_ENABLED)
+// UDP Convergence Layer
 static muon::udpcl::UdpConvergenceLayer s_udpcl(
-    1, // Link ID 1 = UDPCL
+    CONFIG_MUON_UDPCL_LINK_ID,
     &s_ramStorage
 );
 #endif
 
-#if defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY) || defined(CONFIG_MUON_TCPCL_ENABLED)
-// TCP Convergence Layer v4 (Link 2)
+#if defined(CONFIG_MUON_TCPCL_ENABLED)
+// TCP Convergence Layer
 static muon::tcpcl::TcpConvergenceLayer s_tcpcl(
-    2, // Link ID 2 = TCPCLv4
+    CONFIG_MUON_TCPCL_LINK_ID,
     &s_ramStorage,
-    "ipn:2.0"
+    "ipn:268500004.0"
 );
 #endif
 
-#if !defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY)
+#if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
 // UART-COBS Gateway Stream and Convergence Layer (USB-Serial-JTAG or Hardware UART)
 #if defined(CONFIG_MUON_UART_ESP_USE_HARDWARE_UART)
 static muon::uartcobs::EspUartStream s_transportStream(UART_NUM_0);
@@ -170,7 +196,7 @@ static muon::uartcobs::EspUsbSerialJtagStream s_transportStream;
 #endif
 
 static muon::uartcobs::UartCobsConvergenceLayer s_uartCobsCl(
-    1, // Link ID 1 = UART
+    CONFIG_MUON_UART_COBS_LINK_ID,
     &s_transportStream,
     &s_transportStream,
     &s_ramStorage,
@@ -215,11 +241,25 @@ static void clmTickTask(void* pvParameters) {
         // Periodic diagnostic heartbeat (every 5 seconds)
 #if !defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
         if (tickCounter % 500 == 0) {
-            ESP_LOGI(TAG, "[ModemHeartbeat] GPIO38=%d, RX_Active=%d",
+            ESP_LOGI(TAG, "[ModemHeartbeat] IP=%s, GPIO38=%d, RX_Active=%d, DTN_Authoritative=%d",
+                     muon::wifi::WifiManager::getIpAddress(),
                      gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)),
-                     s_lr1121Modem.isRxInProgress() ? 1 : 0);
+                     s_lr1121Modem.isRxInProgress() ? 1 : 0,
+                     s_timeProvider.isAuthoritative() ? 1 : 0);
         }
 #endif
+
+        // Check if SNTP has acquired real UTC time and calibrate DTN epoch
+        if (!s_timeProvider.isAuthoritative() && (tickCounter % 200 == 0)) {
+            time_t now = 0;
+            time(&now);
+            if (now > 1700000000) {
+                uint32_t dtnEpoch = static_cast<uint32_t>(now - 946684800ULL);
+                s_timeProvider.setDtnTime(dtnEpoch);
+                ESP_LOGI(TAG, "[SNTP] Synchronized authoritative DTN clock: %lu (Unix: %lu)",
+                         (unsigned long)dtnEpoch, (unsigned long)now);
+            }
+        }
 
         // Step physical network adapters (Duty cycle bucket, sockets, ack timers)
         s_clm.tickAll();
@@ -280,39 +320,30 @@ extern "C" void app_main(void) {
 
     // 3. Configure Dynamic and Static Routing Engine
     s_staticRoutingEngine.setLocalEndpoint(muon::bpa::IpnEndpointId(localNode, 1));
-    s_staticRoutingEngine.initFromKconfig();
     s_routingEngine.setLocalEndpoint(muon::bpa::IpnEndpointId(localNode, 1));
     s_routingEngine.setTimeProvider([]() -> uint32_t {
         return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
     });
 
-    // Route ipn:1.* (Feather M0 Sensor Node A) -> Link 0 (LoRa)
-    s_staticRoutingEngine.addRoute(1, 0);
-
-#if defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY)
-    // Route ipn:3.* (Linux PC IONe Gateway) -> Link 1 (UDPCL)
-    s_staticRoutingEngine.addRoute(3, 1);
-    // Route ipn:268484800.* (IPNSIG Pilot Network) -> Link 1 (UDPCL)
-    s_staticRoutingEngine.addRoute(268484800, 1);
-    // Default fallback to global DTN / IP network via Link 1 (UDPCL)
-    s_routingEngine.setDefaultRoute(1);
-#else
-    // Legacy Node B: Route ipn:3.* -> Link 1 (UARTCL-COBS)
-    s_staticRoutingEngine.addRoute(3, 1);
-    s_staticRoutingEngine.addRoute(268484800, 1);
-    s_routingEngine.setDefaultRoute(1);
-#endif
+    // Load pre-configured routes from Kconfig
+    size_t routesLoaded = s_staticRoutingEngine.initFromKconfig();
+    ESP_LOGI(TAG, "Static Routing Engine initialized (%u routes loaded)", (unsigned)routesLoaded);
+    if (s_staticRoutingEngine.hasDefaultRoute()) {
+        s_routingEngine.setDefaultRoute(s_staticRoutingEngine.getDefaultRoute());
+        ESP_LOGI(TAG, "Default fallback route configured to Link %u", s_staticRoutingEngine.getDefaultRoute());
+    }
 
     // 4. Initialize Convergence Layer Manager (CLM)
     bus.subscribe(&s_clm);
 
-    // 5. Initialize LR1121 LoRa Convergence Layer (Link 0)
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
+    // 5. Initialize LR1121 LoRa Convergence Layer
     s_loraCl.setTimeProvider([]() -> uint32_t {
         return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
     });
     if (s_loraCl.begin()) {
         s_clm.registerAdapter(&s_loraCl);
-        ESP_LOGI(TAG, "LoRaCL (LR1121 @ 868MHz) registered on Link 0");
+        ESP_LOGI(TAG, "LoRaCL (LR1121 @ 868MHz) registered on Link %u", CONFIG_MUON_LORA_LINK_ID);
 
         // Install GPIO edge ISR for LR1121 DIO9 (GPIO 38)
         gpio_install_isr_service(0);
@@ -320,10 +351,11 @@ extern "C" void app_main(void) {
     } else {
         ESP_LOGE(TAG, "Failed to initialize LR1121 LoRa Convergence Layer!");
     }
+#endif
 
-#if defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY) || defined(CONFIG_MUON_WIFI_ENABLED)
-    // 6. Connect to Wi-Fi Network
-    ESP_LOGI(TAG, "Starting Wi-Fi Station Manager for SuperGateway...");
+#if defined(CONFIG_MUON_WIFI_ENABLED)
+    // 6. Connect to Wi-Fi Network & SNTP Clock Synchronization
+    ESP_LOGI(TAG, "Starting Wi-Fi Station Manager...");
     const char* wifiSsid = CONFIG_MUON_WIFI_SSID;
     const char* wifiPassword = CONFIG_MUON_WIFI_PASSWORD;
     bool wifiOk = muon::wifi::WifiManager::initStation(wifiSsid, wifiPassword, 10000);
@@ -333,40 +365,41 @@ extern "C" void app_main(void) {
         ESP_LOGW(TAG, "Wi-Fi connection pending; will continue background reconnection");
     }
 
-#if defined(CONFIG_MUON_UDPCL_ENABLED) || defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY)
+    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_init();
+    ESP_LOGI(TAG, "SNTP service initialized for authoritative DTN time synchronization.");
+#endif
+
+#if defined(CONFIG_MUON_UDPCL_ENABLED)
     s_udpcl.setTimeProvider([]() -> uint32_t {
         return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
     });
-    const char* udpPeerIp = CONFIG_MUON_UDPCL_PEER_IP;
     uint16_t udpPort = CONFIG_MUON_UDPCL_PORT;
-    uint16_t udpPeerPort = CONFIG_MUON_UDPCL_PEER_PORT;
-    if (s_udpcl.begin(udpPort, udpPeerIp, udpPeerPort)) {
+    if (s_udpcl.begin(udpPort)) {
         s_clm.registerAdapter(&s_udpcl);
-        ESP_LOGI(TAG, "UDPCL (RFC 7122) registered on Link 1 (Listening: %u, Remote: %s:%u)",
-                 udpPort, udpPeerIp, udpPeerPort);
+        ESP_LOGI(TAG, "UDPCL (RFC 7122) registered on Link %u (Listening: %u, %u pre-configured peers)",
+                 CONFIG_MUON_UDPCL_LINK_ID, udpPort, (unsigned)s_udpcl.getPeerCount());
     } else {
         ESP_LOGE(TAG, "Failed to initialize UDPCL!");
     }
 #endif
 
-#if defined(CONFIG_MUON_TCPCL_ENABLED) || defined(CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY)
+#if defined(CONFIG_MUON_TCPCL_ENABLED)
     s_tcpcl.setTimeProvider([]() -> uint32_t {
         return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
     });
-    const char* tcpPeerIp = CONFIG_MUON_TCPCL_PEER_IP;
     uint16_t tcpPort = CONFIG_MUON_TCPCL_PORT;
-    uint16_t tcpPeerPort = CONFIG_MUON_TCPCL_PEER_PORT;
-    if (s_tcpcl.begin(tcpPort, tcpPeerIp, tcpPeerPort)) {
+    if (s_tcpcl.begin(tcpPort)) {
         s_clm.registerAdapter(&s_tcpcl);
-        ESP_LOGI(TAG, "TCPCLv4 (RFC 9174) registered on Link 2 (Listening: %u, Remote: %s:%u)",
-                 tcpPort, tcpPeerIp, tcpPeerPort);
+        ESP_LOGI(TAG, "TCPCL registered on Link %u (Listening: %u, %u pre-configured peers)",
+                 CONFIG_MUON_TCPCL_LINK_ID, tcpPort, (unsigned)s_tcpcl.getPeerCount());
     } else {
-        ESP_LOGE(TAG, "Failed to initialize TCPCLv4!");
+        ESP_LOGE(TAG, "Failed to initialize TCPCL!");
     }
 #endif
 
-#else
-    // 6. Legacy Node B: Initialize UARTCL-COBS Gateway Stream (Link 1)
+#if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
     s_uartCobsCl.setTimeProvider([]() -> uint32_t {
         return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
     });
@@ -388,14 +421,14 @@ extern "C" void app_main(void) {
 #endif
     if (s_transportStream.begin(115200, txPin, rxPin, rxBufSize)) {
         s_clm.registerAdapter(&s_uartCobsCl);
-        ESP_LOGI(TAG, "UARTCL-COBS registered on Link 1 (Hardware UART0, TX:%d, RX:%d)", txPin, rxPin);
+        ESP_LOGI(TAG, "UARTCL-COBS registered on Link %u (Hardware UART0, TX:%d, RX:%d)", CONFIG_MUON_UART_COBS_LINK_ID, txPin, rxPin);
     } else {
         ESP_LOGE(TAG, "Failed to initialize Hardware UART0 stream!");
     }
 #else
     if (s_transportStream.begin(rxBufSize, rxBufSize)) {
         s_clm.registerAdapter(&s_uartCobsCl);
-        ESP_LOGI(TAG, "UARTCL-COBS registered on Link 1 (Native USB-C / USB_SERIAL_JTAG)");
+        ESP_LOGI(TAG, "UARTCL-COBS registered on Link %u (Native USB-C / USB_SERIAL_JTAG)", CONFIG_MUON_UART_COBS_LINK_ID);
     } else {
         ESP_LOGE(TAG, "Failed to initialize USB-Serial-JTAG stream!");
     }
@@ -404,8 +437,7 @@ extern "C" void app_main(void) {
 #if defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
     esp_log_level_set("*", ESP_LOG_NONE);
 #endif
-
-#endif // CONFIG_MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+#endif
 
     s_clm.init();
 
@@ -424,9 +456,9 @@ extern "C" void app_main(void) {
     xTaskCreatePinnedToCore(
         clmTickTask,
         "ClmTickTask",
-        4096,
+        CONFIG_MUON_CLM_TASK_STACK_SIZE,
         nullptr,
-        2, // Priority 2 (Medium)
+        CONFIG_MUON_CLM_TASK_PRIORITY,
         &s_clmTickTaskHandle,
         1  // CPU Core 1
     );

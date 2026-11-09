@@ -42,6 +42,12 @@ if MUON_PLUGIN_RTC_DS3231
         help
           If RTC is uncalibrated, adopts incoming bundle creation timestamps as lower bound.
 
+    config MUON_RTC_SANITY_MIN_EPOCH
+        int "Sanity Lower Bound for DTN Timestamps (seconds since 2000-01-01)"
+        default 820540800
+        help
+          Reject candidate timestamps earlier than this sanity threshold (e.g. 820540800 = 2026-01-01 00:00:00 UTC).
+
     config MUON_RTC_CACHE_SECONDS
         int "RTC Read Caching Interval (seconds)"
         default 1

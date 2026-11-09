@@ -19,6 +19,10 @@ static uint32_t s_mockMillis = 1000;
 #define GET_MILLIS() (s_mockMillis += 10)
 #endif
 
+#ifndef CONFIG_MUON_RTC_SANITY_MIN_EPOCH
+#define CONFIG_MUON_RTC_SANITY_MIN_EPOCH 820540800UL
+#endif
+
 namespace muon {
 namespace plugins {
 
@@ -213,7 +217,7 @@ void RtcDs3231Plugin::onEvent(const ggg::system::SystemEvent& event) {
     if (_autoSyncBundle && !_isAuthoritative && event.type == muon::events::MUON_EVT_RX_READY) {
         // If event carries candidate timestamp in payload.u32[1]
         uint32_t candidateTime = event.payload.u32[1];
-        if (candidateTime > getDtnTimestamp()) {
+        if (candidateTime >= CONFIG_MUON_RTC_SANITY_MIN_EPOCH && candidateTime > getDtnTimestamp()) {
             setDtnTimestamp(candidateTime);
         }
     }

@@ -39,11 +39,11 @@
 #endif
 
 #ifndef CONFIG_MUON_BME280_DEST_NODE
-#define CONFIG_MUON_BME280_DEST_NODE 2
+#define CONFIG_MUON_BME280_DEST_NODE 268484800
 #endif
 
 #ifndef CONFIG_MUON_BME280_DEST_SERVICE
-#define CONFIG_MUON_BME280_DEST_SERVICE 1
+#define CONFIG_MUON_BME280_DEST_SERVICE 6
 #endif
 
 #ifndef CONFIG_MUON_BME280_BUNDLE_PRIORITY
@@ -55,11 +55,22 @@
 #endif
 
 #ifndef CONFIG_MUON_BME280_PAYLOAD_TEMPLATE
-#define CONFIG_MUON_BME280_PAYLOAD_TEMPLATE "{\"T\":{T},\"H\":{H},\"P\":{P}}"
+#define CONFIG_MUON_BME280_PAYLOAD_TEMPLATE "{\"ts\":{TS},\"temp\":{T},\"press\":{P},\"humid\":{H},\"loc\":\"muON-DTN Edge\"}"
 #endif
+
+#define MUON_BME280_MAX_MAPPINGS 4
 
 namespace muon {
 namespace plugins {
+
+struct Bme280DestinationMapping {
+    uint32_t triggerCode;
+    uint32_t destNode;
+    uint32_t destService;
+    uint8_t  priority;
+    uint32_t lifetimeSec;
+    bool     active;
+};
 
 /**
  * @brief Hardware abstraction driver interface for BME280 sensor.
@@ -169,7 +180,8 @@ public:
                  uint32_t destService = CONFIG_MUON_BME280_DEST_SERVICE,
                  uint8_t priority = CONFIG_MUON_BME280_BUNDLE_PRIORITY,
                  uint32_t lifetimeSec = CONFIG_MUON_BME280_BUNDLE_LIFETIME_SEC,
-                 const char* payloadTemplate = CONFIG_MUON_BME280_PAYLOAD_TEMPLATE);
+                 const char* payloadTemplate = CONFIG_MUON_BME280_PAYLOAD_TEMPLATE,
+                 muon::bpa::ITimeProvider* timeProvider = nullptr);
 
     virtual ~Bme280Plugin() override = default;
 
@@ -187,9 +199,26 @@ public:
     void tick() override {}
 
     /**
-     * @brief Manually triggers a telemetry read and DTN bundle transmission.
+     * @brief Manually triggers a telemetry read and DTN bundle transmission to default destination.
      */
     bool readAndSend();
+
+    /**
+     * @brief Manually triggers a telemetry read and DTN bundle transmission to explicit destination.
+     */
+    bool readAndSendTo(uint32_t destNode, uint32_t destService, uint8_t priority = 1, uint32_t lifetimeSec = 3600);
+
+    /**
+     * @brief Registers a tabular trigger-to-destination mapping.
+     */
+    bool addDestinationMapping(uint32_t triggerCode, uint32_t destNode, uint32_t destService, uint8_t priority = 1, uint32_t lifetimeSec = 3600);
+    void clearMappings();
+
+    /**
+     * @brief Sets time provider to obtain DTN/system timestamps.
+     */
+    void setTimeProvider(muon::bpa::ITimeProvider* tp) { _timeProvider = tp; }
+    muon::bpa::ITimeProvider* getTimeProvider() const { return _timeProvider; }
 
     /**
      * @brief Dynamically updates the destination EID (e.g., local Node C ipn:3.1 or IPNSIG ipn:268484800.6).
@@ -203,7 +232,7 @@ public:
 
     /**
      * @brief Sets the format template string for the generated payload.
-     * Supported placeholders: {T} (Temp), {H} (Humidity), {P} (Pressure).
+     * Supported placeholders: {TS} (Timestamp), {T} (Temp), {H} (Humidity), {P} (Pressure).
      */
     void setPayloadTemplate(const char* tpl);
     const char* getPayloadTemplate() const { return _payloadTemplate; }
@@ -215,27 +244,40 @@ public:
                                             float tempC, 
                                             float humidityPercent, 
                                             float pressureHpa, 
+                                            uint32_t timestamp,
                                             char* outBuf, 
                                             size_t outSize);
+
+    static size_t formatPayloadWithTemplate(const char* tpl, 
+                                            float tempC, 
+                                            float humidityPercent, 
+                                            float pressureHpa, 
+                                            char* outBuf, 
+                                            size_t outSize) {
+        return formatPayloadWithTemplate(tpl, tempC, humidityPercent, pressureHpa, 0, outBuf, outSize);
+    }
 
     size_t getTransmittedCount() const { return _transmittedCount; }
     bool isInitialized() const { return _isInitialized; }
     bool isSensorDetected() const { return _sensorDetected; }
 
 private:
-    IBme280Driver*          _driver;
-    muon::bpa::BundleAgent* _bpa;
-    uint8_t                 _i2cAddress;
-    uint16_t                _triggerEventId;
-    uint32_t                _triggerCode;
-    uint32_t                _destNode;
-    uint32_t                _destService;
-    uint8_t                 _priority;
-    uint32_t                _lifetimeSec;
-    char                    _payloadTemplate[96];
-    size_t                  _transmittedCount;
-    bool                    _isInitialized;
-    bool                    _sensorDetected;
+    IBme280Driver*            _driver;
+    muon::bpa::BundleAgent*   _bpa;
+    muon::bpa::ITimeProvider* _timeProvider;
+    uint8_t                   _i2cAddress;
+    uint16_t                  _triggerEventId;
+    uint32_t                  _triggerCode;
+    uint32_t                  _destNode;
+    uint32_t                  _destService;
+    uint8_t                   _priority;
+    uint32_t                  _lifetimeSec;
+    Bme280DestinationMapping  _mappings[MUON_BME280_MAX_MAPPINGS];
+    size_t                    _mappingCount;
+    char                      _payloadTemplate[128];
+    size_t                    _transmittedCount;
+    bool                      _isInitialized;
+    bool                      _sensorDetected;
 };
 
 

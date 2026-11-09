@@ -239,9 +239,9 @@ void OledDisplayPlugin::onEvent(const ggg::system::SystemEvent& event) {
 
         case muon::events::MUON_EVT_BUNDLE_DELIVERED: {
             // payload.u32[0] = StorageHandle_t
-            // payload.u32[1] = (destNode << 16) | destService
-            uint16_t service = static_cast<uint16_t>(event.payload.u32[1] & 0xFFFF);
-            snprintf(_data.lastActionStr, sizeof(_data.lastActionStr), "DLV S:%u H:%u", service, (unsigned int)event.payload.u32[0]);
+            // payload.u32[1] = destService (Service Number)
+            uint32_t service = event.payload.u32[1];
+            snprintf(_data.lastActionStr, sizeof(_data.lastActionStr), "DLV S:%u H:%u", (unsigned int)service, (unsigned int)event.payload.u32[0]);
             if (service == _appServiceId && _storage != nullptr) {
                 ggg::hal::StorageHandle_t handle = static_cast<ggg::hal::StorageHandle_t>(event.payload.u32[0]);
                 if (handle != GGG_INVALID_HANDLE) {
@@ -303,6 +303,20 @@ void OledDisplayPlugin::onEvent(const ggg::system::SystemEvent& event) {
             _hasHardwareError = true;
             _isDirty = true;
             break;
+
+        case muon::events::MUON_EVT_RF_TELEMETRY: {
+            int16_t rssi = 0;
+            memcpy(&rssi, &event.payload.bytes[4], sizeof(int16_t));
+            int8_t snr = static_cast<int8_t>(event.payload.bytes[6]);
+            updateRfTelemetry(rssi, snr);
+            break;
+        }
+
+        case muon::events::MUON_EVT_HOST_STATE: {
+            bool connected = (event.payload.u32[1] != 0);
+            setHostConnected(connected);
+            break;
+        }
 
         default:
             break;

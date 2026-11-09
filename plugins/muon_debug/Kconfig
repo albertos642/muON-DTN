@@ -1,0 +1,22 @@
+# @file Kconfig
+# @brief Configuration menu for muON Debug Plugin.
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_PLUGIN_DEBUG
+    bool "muON DTN Debug Plugin (DTN Event-to-Log Formatter)"
+    default y
+    help
+      Observes muON DTN events (RX, TX, Deliv, RF telemetry) and publishes formatted strings on SystemBus.
+
+if MUON_PLUGIN_DEBUG
+
+    config MUON_DEBUG_TARGET_EVENT_ID
+        hex "Target Log Event ID"
+        default 0x0020
+        help
+          SystemBus Event ID used to emit diagnostic strings (0x0020 = GGG_EVT_CONSOLE_LOG).
+
+endif

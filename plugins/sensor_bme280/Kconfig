@@ -78,6 +78,26 @@ if MUON_PLUGIN_SENSOR_BME280
             {P} - Pressure in hPa (e.g. 1017.09)
           Example: "{\"T\":{T},\"H\":{H},\"P\":{P}}" or "T={T}C H={H}% P={P}hPa"
 
+    config MUON_BME280_DEST2_ENABLE
+        bool "Enable Secondary Destination Mapping"
+        default n
+        help
+          Enable second trigger code mapping to route bundles to an alternative endpoint.
+
+    if MUON_BME280_DEST2_ENABLE
+        config MUON_BME280_DEST2_TRIGGER_CODE
+            int "Secondary Trigger Code"
+            default 2
+
+        config MUON_BME280_DEST2_NODE
+            int "Secondary Destination Node"
+            default 268500003
+
+        config MUON_BME280_DEST2_SERVICE
+            int "Secondary Destination Service"
+            default 10
+    endif
+
 endif
 
 

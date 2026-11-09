@@ -57,6 +57,22 @@
 #include <muon/plugins/LedActuatorPlugin.h>
 #endif
 
+#if defined(CONFIG_GGG_PLUGIN_SERIAL_CONSOLE)
+#include <ggg/plugins/SerialConsolePlugin.h>
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_DEBUG)
+#include <ggg/plugins/GGGDebugPlugin.h>
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_DEBUG)
+#include <muon/plugins/MuonDebugPlugin.h>
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_STATUS_LED)
+#include <ggg/plugins/StatusLedPlugin.h>
+#endif
+
 #if defined(CONFIG_MUON_I2C_SHARED_BUS) && defined(ARDUINO) && !defined(TARGET_NATIVE)
 #include <Wire.h>
 #endif
@@ -210,7 +226,9 @@ static muon::plugins::Bme280Plugin g_bmePlugin(
     CONFIG_MUON_BME280_DEST_NODE,
     CONFIG_MUON_BME280_DEST_SERVICE,
     CONFIG_MUON_BME280_BUNDLE_PRIORITY,
-    CONFIG_MUON_BME280_BUNDLE_LIFETIME_SEC
+    CONFIG_MUON_BME280_BUNDLE_LIFETIME_SEC,
+    CONFIG_MUON_BME280_PAYLOAD_TEMPLATE,
+    g_timeProvider
 );
 #endif
 
@@ -238,6 +256,27 @@ static muon::plugins::LedActuatorPlugin g_ledPlugin(
 );
 #endif
 
+#if defined(CONFIG_GGG_PLUGIN_SERIAL_CONSOLE)
+static ggg::plugins::ArduinoSerialStream g_consoleSerialStream(Serial);
+static ggg::plugins::SerialConsolePlugin g_serialConsolePlugin(&g_consoleSerialStream);
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_DEBUG)
+static ggg::plugins::GGGDebugPlugin g_gggDebugPlugin;
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_DEBUG)
+static muon::plugins::MuonDebugPlugin g_muonDebugPlugin;
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_STATUS_LED)
+static ggg::plugins::StatusLedPlugin g_statusLedPlugin(
+    CONFIG_GGG_STATUS_LED_PIN,
+    true,
+    CONFIG_GGG_STATUS_LED_PULSE_MS
+);
+#endif
+
 #if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
 // Stream adapter for Serial1 (Hardware UART) or Serial (USB CDC)
 static ArduinoStreamLink g_uartStream(Serial);
@@ -258,7 +297,11 @@ static muon::lora::RadioLibLoRaModem g_loraModem(
 );
 
 static muon::lora::LoRaConfig g_loraConfig = {
+#if defined(CONFIG_MUON_LORA_FREQ_KHZ) && (CONFIG_MUON_LORA_FREQ_KHZ > 0)
+    static_cast<float>(CONFIG_MUON_LORA_FREQ_KHZ) / 1000.0f,
+#else
     static_cast<float>(CONFIG_MUON_LORA_FREQ_MHZ),
+#endif
     static_cast<uint8_t>(CONFIG_MUON_LORA_SF),
     static_cast<float>(CONFIG_MUON_LORA_BW_KHZ),
     static_cast<uint8_t>(CONFIG_MUON_LORA_CR),
@@ -329,49 +372,7 @@ void gggSpiUnlock() {}
 #endif
 
 // ----------------------------------------------------------------------------
-// 4. Application Listener: Displays DTN status and updates OLED telemetry
-// ----------------------------------------------------------------------------
-class AppEventListener : public ggg::system::IEventListener {
-public:
-    void onEvent(const ggg::system::SystemEvent& event) override {
-        if (event.type == 0x0100 || event.type == ggg::system::GGG_EVT_APP_TRIGGER) {
-            MUON_LOG(F("[Button] Press event detected (code="));
-            MUON_LOG(event.payload.u32[0]);
-            MUON_LOGLN(F(")! Sampling BME280 & creating bundle..."));
-            digitalWrite(LED_BUILTIN, HIGH);
-        } else if (event.type == muon::events::MUON_EVT_ROUTE_REQ) {
-            MUON_LOG(F("[BPA] Bundle created & enqueued (Handle: "));
-            MUON_LOG(event.payload.u32[0]);
-            MUON_LOGLN(F("), routing request dispatched to CLM"));
-        } else if (event.type == muon::events::MUON_EVT_RX_READY) {
-            MUON_LOG(F("[muON] Received Bundle Handle: "));
-            MUON_LOGLN(event.payload.u32[0]);
-
-            // Flash LED_BUILTIN on RX activity
-            digitalWrite(LED_BUILTIN, HIGH);
-
-#if defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY)
-            g_oledPlugin.updateRfTelemetry(static_cast<int16_t>(g_loraCl.getLastRssi()),
-                                           static_cast<int8_t>(g_loraCl.getLastSnr()));
-#endif
-        } else if (event.type == muon::events::MUON_EVT_TX_SUCCESS) {
-            MUON_LOG(F("[muON] TX Success! Bundle "));
-            MUON_LOG(event.payload.u32[0]);
-            MUON_LOGLN(F(" successfully sent over LoRa."));
-            digitalWrite(LED_BUILTIN, LOW);
-        } else if (event.type == muon::events::MUON_EVT_TX_FAILURE) {
-            MUON_LOG(F("[muON] TX Failure on Bundle "));
-            MUON_LOG(event.payload.u32[0]);
-            MUON_LOGLN(F(" (NACK or ACK Timeout)."));
-            digitalWrite(LED_BUILTIN, LOW);
-        }
-    }
-};
-
-static AppEventListener g_appListener;
-
-// ----------------------------------------------------------------------------
-// 5. FreeRTOS Tasks
+// 4. FreeRTOS Tasks
 // ----------------------------------------------------------------------------
 static void SystemBusTask(void *pvParameters) {
     (void)pvParameters;
@@ -397,14 +398,10 @@ static void ClmTickTask(void *pvParameters) {
             g_loraModem.handleInterrupt();
         }
 
-        // Framework plugin ticking: only plugins requiring periodic polling are ticked
+        // Framework plugin ticking: all registered plugins requiring periodic polling are ticked
         ggg::core::PluginRegistry::getInstance().tickAll();
 
         g_clm.tickAll();
-
-#if defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY) && defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
-        g_oledPlugin.setHostConnected(g_uartCl.isHostConnected());
-#endif
 
         secondCounter++;
         if (secondCounter >= 100) {
@@ -419,53 +416,17 @@ static void ClmTickTask(void *pvParameters) {
 static void AppTask(void *pvParameters) {
     (void)pvParameters;
     uint32_t uptimeSec = 0;
-    uint32_t tick50ms = 0;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(50));
-        tick50ms++;
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        uptimeSec++;
 
-        // Process incoming serial commands for automated testbed debugging
-        while (Serial.available() > 0) {
-            int c = Serial.read();
-            if (c == 'T' || c == 't') {
-                MUON_LOGLN(F("[Serial Cmd] 'T' received: Remote trigger -> Sampling BME280 & creating bundle!"));
-                ggg::system::SystemEvent ev = {};
-                ev.type = ggg::system::GGG_EVT_APP_TRIGGER;
-                ev.source = 0x01;
-                ev.priority = 100;
-                ev.payload.u32[0] = 1;
-                ggg::system::SystemBus::getInstance().publish(ev);
-            } else if (c == 'I' || c == 'i') {
-                MUON_LOGLN(F("[Serial Cmd] 'I' received: Sampling BME280 & sending to IPNSIG (ipn:268484800.6)!"));
-#if defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
-                g_bmePlugin.setDestination(268484800, 6);
-                g_bmePlugin.readAndSend();
-#endif
-            } else if (c == 'L' || c == 'l') {
-                MUON_LOGLN(F("[Serial Cmd] 'L' received: Sampling BME280 & sending to Local PC (ipn:3.1)!"));
-#if defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
-                g_bmePlugin.setDestination(3, 1);
-                g_bmePlugin.readAndSend();
-#endif
-            } else if (c == 'C' || c == 'c') {
-                MUON_LOGLN(F("[Serial Cmd] 'C' received: Clearing storage pool!"));
-                g_storage.clear();
-            } else if (c == 'S' || c == 's') {
-                MUON_LOG(F("[Serial Cmd] Storage status: Committed records = "));
-                MUON_LOGLN(g_storage.getCommittedCount());
-            }
-        }
-
-        if (tick50ms % 20 == 0) {
-            uptimeSec++;
-#if defined(CONFIG_MUON_NODE_ROLE_A)
-            if (uptimeSec % 5 == 0) {
-                MUON_LOG(F("[Node A] Uptime: "));
-                MUON_LOG(uptimeSec);
-                MUON_LOGLN(F("s | EID ipn:1.1 | Commands: 'T'=Sample, 'I'=Send IPNSIG, 'L'=Send Local, 'S'=Status"));
-            }
-#endif
-        }
+        // Emit periodic heartbeat system tick
+        ggg::system::SystemEvent ev = {};
+        ev.type = ggg::system::GGG_EVT_SYS_TICK;
+        ev.source = 0x01;
+        ev.priority = 10;
+        ev.payload.u32[0] = uptimeSec;
+        ggg::system::SystemBus::getInstance().publish(ev);
     }
 }
 
@@ -540,7 +501,6 @@ void setup() {
     // 1. Initialise SPI Mutex, SystemBus and Storage
     gggSpiInit();
     ggg::system::SystemBus::getInstance().init();
-    ggg::system::SystemBus::getInstance().subscribe(&g_appListener);
     if (g_storage.begin()) {
         MUON_LOGLN(F("[Storage] Storage backend initialized successfully."));
 #if defined(CONFIG_MUON_STORAGE_BACKEND_SPI_FLASH)
@@ -590,10 +550,11 @@ void setup() {
 
 #if defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY)
 #if defined(CONFIG_MUON_NODE_ROLE_A)
-    g_oledPlugin.setRoleString("Node A (1.1)");
+    g_oledPlugin.setRoleString("Node A (268500002.1)");
 #else
-    g_oledPlugin.setRoleString("Node B (2.1)");
+    g_oledPlugin.setRoleString("Node B (268500003.1)");
 #endif
+    g_oledPlugin.setBundleAgent(&g_bundleAgent);
     if (g_oledPlugin.begin()) {
         ggg::core::PluginRegistry::getInstance().registerPlugin(&g_oledPlugin);
         MUON_LOGLN(F("[OLED] Display initialized successfully."));
@@ -625,21 +586,41 @@ void setup() {
     }
 #endif
 
-    // 2. Initialise Network Routing and BPA
-#if defined(CONFIG_MUON_NODE_ROLE_A)
-    // Node A (1.1): all traffic for Node 2, Node 3, or IPNSIG (268484800) routes via LoRaCL
-    g_router.setLocalEndpoint(muon::bpa::IpnEndpointId{1, 1});
-    g_router.addRoute(2, CONFIG_MUON_LORA_LINK_ID);
-    g_router.addRoute(3, CONFIG_MUON_LORA_LINK_ID);
-    g_router.addRoute(268484800, CONFIG_MUON_LORA_LINK_ID);
-    g_router.setDefaultRoute(CONFIG_MUON_LORA_LINK_ID);
-#else
-    // Node B (2.1): traffic for Node 1 routes via LoRaCL; traffic for Node 3 (PC) routes via UARTCL
-    g_router.setLocalEndpoint(muon::bpa::IpnEndpointId{2, 1});
-    g_router.addRoute(1, CONFIG_MUON_LORA_LINK_ID);
-    g_router.addRoute(3, CONFIG_MUON_UART_COBS_LINK_ID);
-    g_router.setDefaultRoute(CONFIG_MUON_UART_COBS_LINK_ID);
+#if defined(CONFIG_GGG_PLUGIN_SERIAL_CONSOLE)
+    if (g_serialConsolePlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_serialConsolePlugin);
+        MUON_LOGLN(F("[Console] Serial Console Plugin registered."));
+    }
 #endif
+
+#if defined(CONFIG_GGG_PLUGIN_DEBUG)
+    if (g_gggDebugPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_gggDebugPlugin);
+        MUON_LOGLN(F("[Debug] GGG Debug Plugin registered."));
+    }
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_DEBUG)
+    if (g_muonDebugPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_muonDebugPlugin);
+        MUON_LOGLN(F("[Debug] muON Debug Plugin registered."));
+    }
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_STATUS_LED)
+    if (g_statusLedPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_statusLedPlugin);
+        MUON_LOGLN(F("[StatusLED] Status LED Plugin registered."));
+    }
+#endif
+
+    // 2. Initialise Network Routing and BPA
+    g_router.setLocalEndpoint(muon::bpa::IpnEndpointId{CONFIG_MUON_LOCAL_NODE_ID, 1});
+    size_t routesLoaded = g_router.initFromKconfig();
+    (void)routesLoaded;
+    MUON_LOG(F("[Routing] Static Routing Engine initialized (routes loaded: "));
+    MUON_LOG(routesLoaded);
+    MUON_LOGLN(F(")"));
 
     g_bundleAgent.init(g_router.getLocalEndpoint());
 
@@ -681,18 +662,18 @@ void setup() {
     xTaskCreate(
         ClmTickTask,
         "ClmTick",
-        384,
+        CONFIG_MUON_CLM_TASK_STACK_SIZE,
         nullptr,
-        2,
+        CONFIG_MUON_CLM_TASK_PRIORITY,
         nullptr
     );
 
     xTaskCreate(
         AppTask,
         "AppTask",
-        256,
+        CONFIG_MUON_APP_TASK_STACK_SIZE,
         nullptr,
-        1,
+        CONFIG_MUON_APP_TASK_PRIORITY,
         nullptr
     );
 
