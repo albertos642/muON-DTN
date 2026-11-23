@@ -61,13 +61,14 @@ public:
     static bool isConnected();
     static bool isInitialized();
     static const char* getIpAddress();
+    static const char* getGatewayAddress();
     static uint32_t getIpv4Raw();
     static void disconnect();
     static bool reconnect();
 
     // Test & diagnostic simulation helpers
     static bool rotateNextAp();
-    static void simulateConnect(const char* ipAddr, size_t apIndex = 0);
+    static void simulateConnect(const char* ipAddr, size_t apIndex = 0, const char* gwAddr = nullptr);
     static void simulateDisconnect(uint32_t reason = 0);
 };
 

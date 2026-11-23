@@ -50,14 +50,19 @@ static esp_err_t espHttpEventHandler(esp_http_client_event_t* evt) {
 }
 
 class EspIdfHttpTransport : public IDiscoveryHttpTransport {
-public:
-    bool postJson(const char* url,
-                  const char* jsonBody,
-                  char* respBuf,
-                  size_t respBufSize,
-                  int* outStatusCode = nullptr) override
+private:
+    bool performRequest(const char* url,
+                        esp_http_client_method_t method,
+                        const char* jsonBody,
+                        char* respBuf,
+                        size_t respBufSize,
+                        int* outStatusCode,
+                        uint32_t timeoutMs)
     {
-        if (!url || url[0] == '\0' || !jsonBody) {
+        if (!url || url[0] == '\0') {
+            return false;
+        }
+        if (method == HTTP_METHOD_POST && !jsonBody) {
             return false;
         }
         if (respBuf && respBufSize > 0) {
@@ -67,8 +72,8 @@ public:
         EspHttpResponseCtx ctx = { respBuf, respBufSize, 0 };
         esp_http_client_config_t cfg = {};
         cfg.url = url;
-        cfg.method = HTTP_METHOD_POST;
-        cfg.timeout_ms = 8000;
+        cfg.method = method;
+        cfg.timeout_ms = (timeoutMs > 0) ? static_cast<int>(timeoutMs) : 8000;
         cfg.event_handler = espHttpEventHandler;
         cfg.user_data = &ctx;
         if (strncmp(url, "https://", 8) == 0) {
@@ -80,9 +85,11 @@ public:
             return false;
         }
 
-        esp_http_client_set_header(client, "Content-Type", "application/json");
         esp_http_client_set_header(client, "User-Agent", "muON-DTN/0.1.0");
-        esp_http_client_set_post_field(client, jsonBody, static_cast<int>(strlen(jsonBody)));
+        if (method == HTTP_METHOD_POST) {
+            esp_http_client_set_header(client, "Content-Type", "application/json");
+            esp_http_client_set_post_field(client, jsonBody, static_cast<int>(strlen(jsonBody)));
+        }
 
         esp_err_t err = esp_http_client_perform(client);
         int status = esp_http_client_get_status_code(client);
@@ -94,8 +101,39 @@ public:
         if (err == ESP_OK && status >= 200 && status < 300) {
             return true;
         }
-        ESP_LOGW(TAG, "HTTP POST %s failed: err=%s status=%d", url, esp_err_to_name(err), status);
+        ESP_LOGW(TAG, "HTTP %s %s failed: err=%s status=%d",
+                 (method == HTTP_METHOD_GET) ? "GET" : "POST",
+                 url, esp_err_to_name(err), status);
         return false;
+    }
+
+public:
+    bool postJson(const char* url,
+                  const char* jsonBody,
+                  char* respBuf,
+                  size_t respBufSize,
+                  int* outStatusCode = nullptr) override
+    {
+        return performRequest(url, HTTP_METHOD_POST, jsonBody, respBuf, respBufSize, outStatusCode, 8000);
+    }
+
+    bool postJsonWithTimeout(const char* url,
+                             const char* jsonBody,
+                             char* respBuf,
+                             size_t respBufSize,
+                             int* outStatusCode = nullptr,
+                             uint32_t timeoutMs = 8000) override
+    {
+        return performRequest(url, HTTP_METHOD_POST, jsonBody, respBuf, respBufSize, outStatusCode, timeoutMs);
+    }
+
+    bool getJson(const char* url,
+                 char* respBuf,
+                 size_t respBufSize,
+                 int* outStatusCode = nullptr,
+                 uint32_t timeoutMs = 1500) override
+    {
+        return performRequest(url, HTTP_METHOD_GET, nullptr, respBuf, respBufSize, outStatusCode, timeoutMs);
     }
 };
 
@@ -122,27 +160,41 @@ static void discoveryWorkerTask(void* pvParam) {
 DtnPortalDiscoveryPlugin::DtnPortalDiscoveryPlugin(IDiscoveryHttpTransport* customTransport)
     : _udpPort(CONFIG_MUON_UDPCL_PORT),
       _tcpPort(CONFIG_MUON_TCPCL_PORT),
+      _tailnetHelperPort(CONFIG_MUON_PORTAL_DISCOVERY_TAILNET_HELPER_PORT),
       _retryIntervalSec(CONFIG_MUON_PORTAL_DISCOVERY_RETRY_SEC),
       _heartbeatIntervalSec(CONFIG_MUON_PORTAL_DISCOVERY_HEARTBEAT_SEC),
+      _tailnetTimeoutMs(CONFIG_MUON_PORTAL_DISCOVERY_TAILNET_TIMEOUT_MS),
+#if defined(CONFIG_MUON_PORTAL_DISCOVERY_TAILNET_PROBE_ENABLE) && CONFIG_MUON_PORTAL_DISCOVERY_TAILNET_PROBE_ENABLE
+      _tailnetProbeEnabled(true),
+#else
+      _tailnetProbeEnabled(false),
+#endif
       _transport(customTransport),
       _timeSecProvider(nullptr),
       _internalTickMs(0),
       _isInitialized(false),
       _networkUp(false),
       _pendingNotify(false),
+      _viaTailnet(false),
       _nextAttemptSec(0),
       _nextHeartbeatSec(0),
       _notifySuccessCount(0),
       _notifyFailCount(0)
 {
     memset(_discoveryUrl, 0, sizeof(_discoveryUrl));
+    memset(_tailnetDirectUrl, 0, sizeof(_tailnetDirectUrl));
     memset(_nodeId, 0, sizeof(_nodeId));
     memset(_eidStr, 0, sizeof(_eidStr));
     memset(_lastIp, 0, sizeof(_lastIp));
+    memset(_lastGwIp, 0, sizeof(_lastGwIp));
+    memset(_detectedTailnetIp, 0, sizeof(_detectedTailnetIp));
     memset(_lastSsid, 0, sizeof(_lastSsid));
     memset(_lastResponse, 0, sizeof(_lastResponse));
 
     setDiscoveryUrl(CONFIG_MUON_PORTAL_DISCOVERY_URL);
+#if defined(CONFIG_MUON_PORTAL_DISCOVERY_TAILNET_DIRECT_URL)
+    strncpy(_tailnetDirectUrl, CONFIG_MUON_PORTAL_DISCOVERY_TAILNET_DIRECT_URL, sizeof(_tailnetDirectUrl) - 1);
+#endif
     setNodeId(CONFIG_MUON_PORTAL_DISCOVERY_NODE_ID);
     snprintf(_eidStr, sizeof(_eidStr), "ipn:%lu.1", static_cast<unsigned long>(CONFIG_MUON_LOCAL_NODE_ID));
 
@@ -184,6 +236,20 @@ void DtnPortalDiscoveryPlugin::setIntervals(uint32_t retrySec, uint32_t heartbea
     _heartbeatIntervalSec = heartbeatSec;
 }
 
+void DtnPortalDiscoveryPlugin::setTailnetProbe(bool enabled,
+                                               uint16_t helperPort,
+                                               const char* directUrl,
+                                               uint32_t timeoutMs)
+{
+    _tailnetProbeEnabled = enabled;
+    _tailnetHelperPort = helperPort;
+    if (directUrl != nullptr) {
+        strncpy(_tailnetDirectUrl, directUrl, sizeof(_tailnetDirectUrl) - 1);
+        _tailnetDirectUrl[sizeof(_tailnetDirectUrl) - 1] = '\0';
+    }
+    _tailnetTimeoutMs = (timeoutMs >= 100) ? timeoutMs : 1500;
+}
+
 uint32_t DtnPortalDiscoveryPlugin::getNowSec() const {
     if (_timeSecProvider != nullptr) {
         return _timeSecProvider();
@@ -193,6 +259,80 @@ uint32_t DtnPortalDiscoveryPlugin::getNowSec() const {
 #else
     return _internalTickMs / 1000UL;
 #endif
+}
+
+static bool isTailnetIpv4(const char* ip) {
+    if (!ip || ip[0] == '\0') {
+        return false;
+    }
+    unsigned octets[4] = {0, 0, 0, 0};
+    int part = 0;
+    int digits = 0;
+    for (const char* p = ip; *p != '\0'; ++p) {
+        char c = *p;
+        if (c >= '0' && c <= '9') {
+            if (digits >= 3) return false;
+            octets[part] = octets[part] * 10U + static_cast<unsigned>(c - '0');
+            if (octets[part] > 255U) return false;
+            digits++;
+        } else if (c == '.') {
+            if (digits == 0 || part >= 3) return false;
+            part++;
+            digits = 0;
+        } else {
+            return false;
+        }
+    }
+    if (part != 3 || digits == 0) {
+        return false;
+    }
+    return (octets[0] == 100U) && (octets[1] >= 64U) && (octets[1] <= 127U);
+}
+
+static bool extractJsonStringField(const char* json, const char* key, char* outBuf, size_t outMax) {
+    if (!json || !key || !outBuf || outMax == 0) {
+        return false;
+    }
+    outBuf[0] = '\0';
+
+    char pattern[48];
+    int patLen = snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    if (patLen <= 2) {
+        return false;
+    }
+
+    const char* pos = strstr(json, pattern);
+    if (!pos) {
+        return false;
+    }
+    pos += patLen;
+    while (*pos == ' ' || *pos == '\t' || *pos == '\r' || *pos == '\n') {
+        pos++;
+    }
+    if (*pos != ':') {
+        return false;
+    }
+    pos++;
+    while (*pos == ' ' || *pos == '\t' || *pos == '\r' || *pos == '\n') {
+        pos++;
+    }
+    if (*pos != '"') {
+        return false;
+    }
+    pos++;
+
+    size_t w = 0;
+    while (*pos != '\0' && *pos != '"') {
+        if (*pos == '\\' && *(pos + 1) != '\0') {
+            pos++;
+        }
+        if (w + 1 < outMax) {
+            outBuf[w++] = *pos;
+        }
+        pos++;
+    }
+    outBuf[w] = '\0';
+    return (*pos == '"') && (w > 0);
 }
 
 static void formatJsonSafeStr(const char* in, char* out, size_t maxOut) {
@@ -214,23 +354,61 @@ static void formatJsonSafeStr(const char* in, char* out, size_t maxOut) {
 size_t DtnPortalDiscoveryPlugin::buildRegistrationJson(char* outBuf, size_t maxLen) const {
     char safeNode[72];
     char safeEid[48];
-    char safeIp[40];
+    char safeAnnouncedIp[40];
+    char safeWifiIp[40];
+    char safeTailnetIp[40];
     char safeSsid[64];
+
+    const char* announcedIp = (_viaTailnet && _detectedTailnetIp[0] != '\0') ? _detectedTailnetIp : _lastIp;
     formatJsonSafeStr(_nodeId, safeNode, sizeof(safeNode));
     formatJsonSafeStr(_eidStr, safeEid, sizeof(safeEid));
-    formatJsonSafeStr(_lastIp, safeIp, sizeof(safeIp));
+    formatJsonSafeStr(announcedIp, safeAnnouncedIp, sizeof(safeAnnouncedIp));
+    formatJsonSafeStr(_lastIp, safeWifiIp, sizeof(safeWifiIp));
+    formatJsonSafeStr(_detectedTailnetIp, safeTailnetIp, sizeof(safeTailnetIp));
     formatJsonSafeStr(_lastSsid, safeSsid, sizeof(safeSsid));
 
     int written = snprintf(
         outBuf, maxLen,
-        "{\"nodeId\":\"%s\",\"eid\":\"%s\",\"localIp\":\"%s\",\"ssid\":\"%s\","
+        "{\"nodeId\":\"%s\",\"eid\":\"%s\",\"localIp\":\"%s\",\"wifiIp\":\"%s\","
+        "\"tailnetIp\":\"%s\",\"viaTailnet\":%s,\"ssid\":\"%s\","
         "\"udpPort\":%u,\"tcpPort\":%u,\"clList\":[\"LoRaCL\",\"UDPCL\",\"TCPCLv4\"],"
         "\"firmwareVersion\":\"%s\"}",
-        safeNode, safeEid, safeIp, safeSsid,
+        safeNode, safeEid, safeAnnouncedIp, safeWifiIp, safeTailnetIp,
+        _viaTailnet ? "true" : "false", safeSsid,
         static_cast<unsigned>(_udpPort), static_cast<unsigned>(_tcpPort),
         CONFIG_MUON_APP_VERSION
     );
-    return (written > 0) ? static_cast<size_t>(written) : 0;
+    return (written > 0 && static_cast<size_t>(written) < maxLen) ? static_cast<size_t>(written) : 0;
+}
+
+void DtnPortalDiscoveryPlugin::captureNetworkMetadata(const ggg::system::SystemEvent* netUpEvent) {
+    const char* ip = muon::wifi::WifiManager::getIpAddress();
+    const char* gw = muon::wifi::WifiManager::getGatewayAddress();
+    const char* ssid = muon::wifi::WifiManager::getCurrentSsid();
+
+    if (ip && ip[0] != '\0') {
+        strncpy(_lastIp, ip, sizeof(_lastIp) - 1);
+        _lastIp[sizeof(_lastIp) - 1] = '\0';
+    } else if (netUpEvent != nullptr) {
+        uint32_t raw = netUpEvent->payload.u32[0];
+        snprintf(_lastIp, sizeof(_lastIp), "%u.%u.%u.%u",
+                 (unsigned)((raw >> 24) & 0xFF),
+                 (unsigned)((raw >> 16) & 0xFF),
+                 (unsigned)((raw >> 8) & 0xFF),
+                 (unsigned)(raw & 0xFF));
+    }
+
+    if (gw && gw[0] != '\0') {
+        strncpy(_lastGwIp, gw, sizeof(_lastGwIp) - 1);
+        _lastGwIp[sizeof(_lastGwIp) - 1] = '\0';
+    } else {
+        _lastGwIp[0] = '\0';
+    }
+
+    if (ssid) {
+        strncpy(_lastSsid, ssid, sizeof(_lastSsid) - 1);
+        _lastSsid[sizeof(_lastSsid) - 1] = '\0';
+    }
 }
 
 bool DtnPortalDiscoveryPlugin::begin() {
@@ -257,16 +435,7 @@ bool DtnPortalDiscoveryPlugin::begin() {
 
     // If Wi-Fi came up before begin() was called, capture state and schedule immediate notification
     if (muon::wifi::WifiManager::isConnected()) {
-        const char* ip = muon::wifi::WifiManager::getIpAddress();
-        const char* ssid = muon::wifi::WifiManager::getCurrentSsid();
-        if (ip && ip[0] != '\0') {
-            strncpy(_lastIp, ip, sizeof(_lastIp) - 1);
-            _lastIp[sizeof(_lastIp) - 1] = '\0';
-        }
-        if (ssid) {
-            strncpy(_lastSsid, ssid, sizeof(_lastSsid) - 1);
-            _lastSsid[sizeof(_lastSsid) - 1] = '\0';
-        }
+        captureNetworkMetadata(nullptr);
         _networkUp = true;
         _pendingNotify = true;
         _nextAttemptSec = 0;
@@ -289,14 +458,77 @@ bool DtnPortalDiscoveryPlugin::performRegistrationSync() {
         return false;
     }
 
-    char jsonBody[384];
+    _detectedTailnetIp[0] = '\0';
+    _viaTailnet = false;
+
+    // 1. Check if Wi-Fi interface IP itself sits in CGNAT Tailscale range (100.64.0.0/10)
+    if (isTailnetIpv4(_lastIp)) {
+        strncpy(_detectedTailnetIp, _lastIp, sizeof(_detectedTailnetIp) - 1);
+        _detectedTailnetIp[sizeof(_detectedTailnetIp) - 1] = '\0';
+        _viaTailnet = true;
+    } else if (_tailnetProbeEnabled && _lastGwIp[0] != '\0' && _tailnetHelperPort > 0) {
+        // 2. Probe gateway host (e.g. Samsung S24 Ultra Termux UDPCL bridge) for Tailnet IP
+        char helperUrl[192];
+        snprintf(helperUrl, sizeof(helperUrl),
+                 "http://%s:%u/tailnet?localIp=%s&udpPort=%u&nodeId=%s",
+                 _lastGwIp,
+                 static_cast<unsigned>(_tailnetHelperPort),
+                 _lastIp,
+                 static_cast<unsigned>(_udpPort),
+                 _nodeId);
+
+        char probeResp[256] = {};
+        int probeStatus = 0;
+        if (_transport->getJson(helperUrl, probeResp, sizeof(probeResp), &probeStatus, _tailnetTimeoutMs)) {
+            char candidate[32] = {};
+            if (extractJsonStringField(probeResp, "tailnetIp", candidate, sizeof(candidate)) &&
+                isTailnetIpv4(candidate)) {
+                strncpy(_detectedTailnetIp, candidate, sizeof(_detectedTailnetIp) - 1);
+                _detectedTailnetIp[sizeof(_detectedTailnetIp) - 1] = '\0';
+                _viaTailnet = true;
+                MUON_LOG_STR("[PortalDiscovery] Tailnet bridge detected via GW: ");
+                MUON_LOG_LN(_detectedTailnetIp);
+            }
+        }
+    }
+
+    // 3. If gateway helper did not report Tailnet, try direct Tailnet discovery endpoint
+    if (!_viaTailnet && _tailnetProbeEnabled && _tailnetDirectUrl[0] != '\0') {
+        char jsonBody[448];
+        if (buildRegistrationJson(jsonBody, sizeof(jsonBody)) > 0) {
+            int directStatus = 0;
+            if (_transport->postJsonWithTimeout(_tailnetDirectUrl, jsonBody, _lastResponse, sizeof(_lastResponse), &directStatus, _tailnetTimeoutMs)) {
+                char candidate[32] = {};
+                if ((extractJsonStringField(_lastResponse, "tailnetIp", candidate, sizeof(candidate)) && isTailnetIpv4(candidate)) ||
+                    (extractJsonStringField(_lastResponse, "targetHost", candidate, sizeof(candidate)) && isTailnetIpv4(candidate))) {
+                    strncpy(_detectedTailnetIp, candidate, sizeof(_detectedTailnetIp) - 1);
+                    _detectedTailnetIp[sizeof(_detectedTailnetIp) - 1] = '\0';
+                    _viaTailnet = true;
+                }
+                uint32_t now = getNowSec();
+                _pendingNotify = false;
+                _notifySuccessCount++;
+                _nextHeartbeatSec = (_heartbeatIntervalSec > 0) ? (now + _heartbeatIntervalSec) : 0;
+                MUON_LOG_STR("[PortalDiscovery] Direct Tailnet registration OK (HTTP ");
+                MUON_LOG_I32(directStatus);
+                MUON_LOG_STR("): ");
+                MUON_LOG_LN(_lastResponse);
+                return true;
+            }
+        }
+    }
+
+    // 4. Register via configured public/tunnel discovery URL (with detected Tailnet IP if available)
+    char jsonBody[448];
     size_t len = buildRegistrationJson(jsonBody, sizeof(jsonBody));
     if (len == 0) {
         return false;
     }
 
+    const char* announcedIp = (_viaTailnet && _detectedTailnetIp[0] != '\0') ? _detectedTailnetIp : _lastIp;
     MUON_LOG_STR("[PortalDiscovery] Registering IP=");
-    MUON_LOG_STR(_lastIp);
+    MUON_LOG_STR(announcedIp);
+    MUON_LOG_STR(_viaTailnet ? " [Tailnet]" : " [WiFi]");
     MUON_LOG_STR(" (SSID=");
     MUON_LOG_STR(_lastSsid);
     MUON_LOG_STR(") -> ");
@@ -309,7 +541,14 @@ bool DtnPortalDiscoveryPlugin::performRegistrationSync() {
     if (ok) {
         _pendingNotify = false;
         _notifySuccessCount++;
-        _nextHeartbeatSec = (_heartbeatIntervalSec > 0) ? (now + _heartbeatIntervalSec) : 0;
+        uint32_t nextHb = _heartbeatIntervalSec;
+        // If currently behind NAT without Tailnet bridge detected, probe slightly faster so starting bridge is picked up promptly
+        if (_tailnetProbeEnabled && !_viaTailnet && strstr(_lastResponse, "\"behindNat\":true") != nullptr) {
+            if (nextHb == 0 || nextHb > 30) {
+                nextHb = 30;
+            }
+        }
+        _nextHeartbeatSec = (nextHb > 0) ? (now + nextHb) : 0;
         MUON_LOG_STR("[PortalDiscovery] Registration OK (HTTP ");
         MUON_LOG_I32(statusCode);
         MUON_LOG_STR("): ");
@@ -333,36 +572,27 @@ void DtnPortalDiscoveryPlugin::onEvent(const ggg::system::SystemEvent& event) {
     }
 
     if (event.type == muon::events::MUON_EVT_NET_UP) {
-        const char* ip = muon::wifi::WifiManager::getIpAddress();
-        const char* ssid = muon::wifi::WifiManager::getCurrentSsid();
-        if (ip && ip[0] != '\0') {
-            strncpy(_lastIp, ip, sizeof(_lastIp) - 1);
-            _lastIp[sizeof(_lastIp) - 1] = '\0';
-        } else {
-            uint32_t raw = event.payload.u32[0];
-            snprintf(_lastIp, sizeof(_lastIp), "%u.%u.%u.%u",
-                     (unsigned)((raw >> 24) & 0xFF),
-                     (unsigned)((raw >> 16) & 0xFF),
-                     (unsigned)((raw >> 8) & 0xFF),
-                     (unsigned)(raw & 0xFF));
-        }
-        if (ssid) {
-            strncpy(_lastSsid, ssid, sizeof(_lastSsid) - 1);
-            _lastSsid[sizeof(_lastSsid) - 1] = '\0';
-        }
+        captureNetworkMetadata(&event);
         _networkUp = true;
         _pendingNotify = true;
         _nextAttemptSec = 0;
 
         MUON_LOG_STR("[PortalDiscovery] MUON_EVT_NET_UP detected (IP=");
         MUON_LOG_STR(_lastIp);
-        MUON_LOG_LN("). Triggering portal registration.");
+        if (_lastGwIp[0] != '\0') {
+            MUON_LOG_STR(", GW=");
+            MUON_LOG_STR(_lastGwIp);
+        }
+        MUON_LOG_LN("). Triggering Tailnet-first portal registration.");
 
         triggerWorkerOrSync();
     } else if (event.type == muon::events::MUON_EVT_NET_DOWN) {
         _networkUp = false;
         _pendingNotify = false;
+        _viaTailnet = false;
         _lastIp[0] = '\0';
+        _lastGwIp[0] = '\0';
+        _detectedTailnetIp[0] = '\0';
         MUON_LOG_LN("[PortalDiscovery] MUON_EVT_NET_DOWN detected; registration paused until link returns.");
     }
 }

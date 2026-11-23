@@ -43,4 +43,36 @@ if MUON_PLUGIN_DTN_PORTAL_DISCOVERY
         help
           Periodic interval to re-confirm current IP and SSID with the DTN portal.
 
+    config MUON_PORTAL_DISCOVERY_TAILNET_PROBE_ENABLE
+        bool "Probe Tailscale Tailnet before reporting Wi-Fi LAN IP"
+        default y
+        help
+          When connected to a mobile hotspot (e.g. Android) joined to the cluster
+          Tailnet, probes the Wi-Fi gateway helper and direct Tailnet backend URL
+          first so the portal discovers the reachable Tailnet IP (100.64.0.0/10).
+
+    config MUON_PORTAL_DISCOVERY_TAILNET_HELPER_PORT
+        int "Gateway Tailnet Helper HTTP Port"
+        depends on MUON_PORTAL_DISCOVERY_TAILNET_PROBE_ENABLE
+        default 4559
+        range 1024 65535
+        help
+          HTTP port on the Wi-Fi gateway host (e.g. Termux UDPCL bridge) answering
+          GET /tailnet with its active Tailscale 100.64.x.y address.
+
+    config MUON_PORTAL_DISCOVERY_TAILNET_DIRECT_URL
+        string "Direct Tailnet Discovery API URL"
+        depends on MUON_PORTAL_DISCOVERY_TAILNET_PROBE_ENABLE
+        default "http://100.64.0.2:30896/api/discovery/register"
+        help
+          Cluster NodePort discovery URL reachable over Tailnet without NAT.
+
+    config MUON_PORTAL_DISCOVERY_TAILNET_TIMEOUT_MS
+        int "Tailnet Probe HTTP Timeout (ms)"
+        depends on MUON_PORTAL_DISCOVERY_TAILNET_PROBE_ENABLE
+        default 1500
+        range 300 5000
+        help
+          Short HTTP timeout used when probing local Tailnet bridge or direct URL.
+
 endif # MUON_PLUGIN_DTN_PORTAL_DISCOVERY

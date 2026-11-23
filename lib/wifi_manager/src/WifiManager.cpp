@@ -19,6 +19,7 @@ static ApCredential s_apList[WifiManager::MAX_AP_PROFILES] = {};
 static size_t s_apCount = 0;
 static size_t s_currentApIdx = 0;
 static char s_ipAddrStr[32] = {0};
+static char s_gwAddrStr[32] = {0};
 static uint32_t s_ipv4Raw = 0;
 static bool s_isConnected = false;
 static bool s_isInitialized = false;
@@ -162,6 +163,10 @@ const char* WifiManager::getIpAddress() {
     return s_ipAddrStr;
 }
 
+const char* WifiManager::getGatewayAddress() {
+    return s_gwAddrStr;
+}
+
 uint32_t WifiManager::getIpv4Raw() {
     return s_ipv4Raw;
 }
@@ -190,7 +195,7 @@ static uint32_t parseIpv4Simple(const char* ipStr) {
     return (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
 }
 
-void WifiManager::simulateConnect(const char* ipAddr, size_t apIndex) {
+void WifiManager::simulateConnect(const char* ipAddr, size_t apIndex, const char* gwAddr) {
     if (apIndex < s_apCount) {
         s_currentApIdx = apIndex;
     }
@@ -199,6 +204,12 @@ void WifiManager::simulateConnect(const char* ipAddr, size_t apIndex) {
         s_ipAddrStr[sizeof(s_ipAddrStr) - 1] = '\0';
     } else {
         strncpy(s_ipAddrStr, "127.0.0.1", sizeof(s_ipAddrStr) - 1);
+    }
+    if (gwAddr && gwAddr[0] != '\0') {
+        strncpy(s_gwAddrStr, gwAddr, sizeof(s_gwAddrStr) - 1);
+        s_gwAddrStr[sizeof(s_gwAddrStr) - 1] = '\0';
+    } else {
+        s_gwAddrStr[0] = '\0';
     }
     s_ipv4Raw = parseIpv4Simple(s_ipAddrStr);
     s_isConnected = true;
@@ -211,6 +222,7 @@ void WifiManager::simulateDisconnect(uint32_t reason) {
     bool wasUp = s_isConnected;
     s_isConnected = false;
     s_ipAddrStr[0] = '\0';
+    s_gwAddrStr[0] = '\0';
     s_ipv4Raw = 0;
     if (wasUp) {
         publishNetDown(reason, static_cast<uint32_t>(s_currentApIdx));
@@ -270,6 +282,7 @@ static void wifiEventHandler(void* arg, esp_event_base_t eventBase, int32_t even
         bool wasConnected = s_isConnected;
         s_isConnected = false;
         s_ipAddrStr[0] = '\0';
+        s_gwAddrStr[0] = '\0';
         s_ipv4Raw = 0;
 
         wifi_event_sta_disconnected_t* dis = reinterpret_cast<wifi_event_sta_disconnected_t*>(eventData);
@@ -310,13 +323,15 @@ static void wifiEventHandler(void* arg, esp_event_base_t eventBase, int32_t even
     } else if (eventBase == IP_EVENT && eventId == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = reinterpret_cast<ip_event_got_ip_t*>(eventData);
         esp_ip4addr_ntoa(&event->ip_info.ip, s_ipAddrStr, sizeof(s_ipAddrStr));
+        esp_ip4addr_ntoa(&event->ip_info.gw, s_gwAddrStr, sizeof(s_gwAddrStr));
         s_ipv4Raw = parseIpv4Simple(s_ipAddrStr);
         s_retryOnCurrentAp = 0;
         s_totalRetries = 0;
         s_isConnected = true;
         s_manualPaused = false;
 
-        ESP_LOGI(TAG, "Wi-Fi Connected to '%s'! IP Address: %s", WifiManager::getCurrentSsid(), s_ipAddrStr);
+        ESP_LOGI(TAG, "Wi-Fi Connected to '%s'! IP Address: %s (GW: %s)",
+                 WifiManager::getCurrentSsid(), s_ipAddrStr, s_gwAddrStr);
         if (s_wifiEventGroup) {
             xEventGroupSetBits(s_wifiEventGroup, WIFI_CONNECTED_BIT);
         }

@@ -804,8 +804,18 @@ class MockDiscoveryHttpTransport : public IDiscoveryHttpTransport {
 public:
     bool nextSuccess = true;
     int callCount = 0;
+    int getCallCount = 0;
     char lastUrl[192] = {};
-    char lastJson[384] = {};
+    char lastGetUrl[192] = {};
+    char lastJson[448] = {};
+
+    bool nextGetSuccess = false;
+    char mockGetResponse[256] = {};
+    bool directTailnetSuccess = false;
+    bool publicSuccess = true;
+    bool useUrlRouting = false;
+    char mockDirectResponse[256] = {};
+    char mockPublicResponse[256] = {};
 
     bool postJson(const char* url,
                   const char* jsonBody,
@@ -813,16 +823,69 @@ public:
                   size_t respBufSize,
                   int* outStatusCode = nullptr) override
     {
+        return postJsonWithTimeout(url, jsonBody, respBuf, respBufSize, outStatusCode, 8000);
+    }
+
+    bool postJsonWithTimeout(const char* url,
+                             const char* jsonBody,
+                             char* respBuf,
+                             size_t respBufSize,
+                             int* outStatusCode = nullptr,
+                             uint32_t timeoutMs = 8000) override
+    {
+        (void)timeoutMs;
         callCount++;
         strncpy(lastUrl, url, sizeof(lastUrl) - 1);
+        lastUrl[sizeof(lastUrl) - 1] = '\0';
         strncpy(lastJson, jsonBody, sizeof(lastJson) - 1);
+        lastJson[sizeof(lastJson) - 1] = '\0';
+
+        bool ok = nextSuccess;
+        const char* body = ok ? "{\"ok\":true}" : "{\"error\":\"fail\"}";
+
+        if (useUrlRouting) {
+            if (strncmp(url, "http://100.", 11) == 0) {
+                ok = directTailnetSuccess;
+                body = (mockDirectResponse[0] != '\0')
+                    ? mockDirectResponse
+                    : (ok ? "{\"ok\":true,\"targetHost\":\"100.64.0.11\",\"viaTailnet\":true}" : "{\"error\":\"timeout\"}");
+            } else {
+                ok = publicSuccess;
+                body = (mockPublicResponse[0] != '\0')
+                    ? mockPublicResponse
+                    : (ok ? "{\"ok\":true,\"behindNat\":true}" : "{\"error\":\"fail\"}");
+            }
+        }
+
         if (respBuf && respBufSize > 0) {
-            strncpy(respBuf, nextSuccess ? "{\"ok\":true}" : "{\"error\":\"fail\"}", respBufSize - 1);
+            strncpy(respBuf, body, respBufSize - 1);
+            respBuf[respBufSize - 1] = '\0';
         }
         if (outStatusCode) {
-            *outStatusCode = nextSuccess ? 200 : 500;
+            *outStatusCode = ok ? 200 : 500;
         }
-        return nextSuccess;
+        return ok;
+    }
+
+    bool getJson(const char* url,
+                 char* respBuf,
+                 size_t respBufSize,
+                 int* outStatusCode = nullptr,
+                 uint32_t timeoutMs = 1500) override
+    {
+        (void)timeoutMs;
+        getCallCount++;
+        strncpy(lastGetUrl, url, sizeof(lastGetUrl) - 1);
+        lastGetUrl[sizeof(lastGetUrl) - 1] = '\0';
+        if (respBuf && respBufSize > 0) {
+            const char* body = nextGetSuccess ? mockGetResponse : "{\"tailnet\":false}";
+            strncpy(respBuf, body, respBufSize - 1);
+            respBuf[respBufSize - 1] = '\0';
+        }
+        if (outStatusCode) {
+            *outStatusCode = nextGetSuccess ? 200 : 503;
+        }
+        return nextGetSuccess;
     }
 };
 
@@ -843,12 +906,14 @@ void test_wifi_manager_multi_ap_kconfig_and_rotation() {
     TEST_ASSERT_EQUAL_STRING("Fyre Galaxy S24 Ultra", muon::wifi::WifiManager::getCurrentSsid());
     TEST_ASSERT_EQUAL_size_t(1, muon::wifi::WifiManager::getCurrentApIndex());
 
-    // Simulate IP acquisition emits MUON_EVT_NET_UP
-    muon::wifi::WifiManager::simulateConnect("192.168.43.120", 1);
+    // Simulate IP acquisition emits MUON_EVT_NET_UP with gateway IP
+    muon::wifi::WifiManager::simulateConnect("192.168.43.120", 1, "192.168.43.1");
     TEST_ASSERT_TRUE(muon::wifi::WifiManager::isConnected());
     TEST_ASSERT_EQUAL_STRING("192.168.43.120", muon::wifi::WifiManager::getIpAddress());
+    TEST_ASSERT_EQUAL_STRING("192.168.43.1", muon::wifi::WifiManager::getGatewayAddress());
     muon::wifi::WifiManager::simulateDisconnect(0);
     TEST_ASSERT_FALSE(muon::wifi::WifiManager::isConnected());
+    TEST_ASSERT_EQUAL_STRING("", muon::wifi::WifiManager::getGatewayAddress());
 }
 
 void test_dtn_portal_discovery_plugin_net_up_and_retry() {
@@ -859,6 +924,7 @@ void test_dtn_portal_discovery_plugin_net_up_and_retry() {
     plugin.setNodeId("muon-supergateway");
     plugin.setEid("ipn:268500004.1");
     plugin.setIntervals(10, 0);
+    plugin.setTailnetProbe(false, 0, "", 1500);
     plugin.setTimeProviderSec(getMockDiscSec);
 
     muon::wifi::WifiManager::clearAps();
@@ -870,7 +936,7 @@ void test_dtn_portal_discovery_plugin_net_up_and_retry() {
 
     // First attempt fails (HTTP 500) -> plugin must queue retry
     mockHttp.nextSuccess = false;
-    muon::wifi::WifiManager::simulateConnect("10.1.73.57", 0);
+    muon::wifi::WifiManager::simulateConnect("10.1.73.57", 0, "10.0.0.1");
     while (SystemBus::getInstance().dispatchOne()) {}
 
     plugin.tick(); // executes at s_discNowSec = 100 -> fails
@@ -898,12 +964,124 @@ void test_dtn_portal_discovery_plugin_net_up_and_retry() {
 
     // IP/AP change -> immediately triggers new registration
     muon::wifi::WifiManager::addAp("Fyre Galaxy S24 Ultra", "shvnhthsfvgwcvb");
-    muon::wifi::WifiManager::simulateConnect("192.168.137.42", 1);
+    muon::wifi::WifiManager::simulateConnect("192.168.137.42", 1, "192.168.137.1");
     while (SystemBus::getInstance().dispatchOne()) {}
     plugin.tick();
     TEST_ASSERT_EQUAL_INT(3, mockHttp.callCount);
     TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"localIp\":\"192.168.137.42\""));
     TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"ssid\":\"Fyre Galaxy S24 Ultra\""));
+}
+
+void test_dtn_portal_discovery_tailnet_gateway_helper() {
+    s_discNowSec = 200;
+    MockDiscoveryHttpTransport mockHttp;
+    mockHttp.useUrlRouting = true;
+    mockHttp.nextGetSuccess = true;
+    strncpy(mockHttp.mockGetResponse,
+            "{\"tailnet\":true,\"tailnetIp\":\"100.64.0.11\",\"udpPort\":4556}",
+            sizeof(mockHttp.mockGetResponse) - 1);
+    mockHttp.publicSuccess = true;
+    strncpy(mockHttp.mockPublicResponse,
+            "{\"ok\":true,\"targetHost\":\"100.64.0.11\",\"viaTailnet\":true,\"behindNat\":false}",
+            sizeof(mockHttp.mockPublicResponse) - 1);
+
+    DtnPortalDiscoveryPlugin plugin(&mockHttp);
+    plugin.setDiscoveryUrl("https://api-dtn.synergon-lab.xyz/api/discovery/register");
+    plugin.setTailnetProbe(true, 4559, "http://100.64.0.2:30896/api/discovery/register", 1500);
+    plugin.setIntervals(15, 60);
+    plugin.setTimeProviderSec(getMockDiscSec);
+
+    muon::wifi::WifiManager::clearAps();
+    muon::wifi::WifiManager::addAp("Fyre Galaxy S24 Ultra", "shvnhthsfvgwcvb");
+    muon::wifi::WifiManager::simulateDisconnect(0);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    TEST_ASSERT_TRUE(plugin.begin());
+    muon::wifi::WifiManager::simulateConnect("192.168.43.88", 0, "192.168.43.1");
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    plugin.tick();
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.getCallCount);
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastGetUrl, "http://192.168.43.1:4559/tailnet"));
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.callCount);
+    TEST_ASSERT_EQUAL_STRING("https://api-dtn.synergon-lab.xyz/api/discovery/register", mockHttp.lastUrl);
+    TEST_ASSERT_TRUE(plugin.isViaTailnet());
+    TEST_ASSERT_EQUAL_STRING("100.64.0.11", plugin.getDetectedTailnetIp());
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"localIp\":\"100.64.0.11\""));
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"wifiIp\":\"192.168.43.88\""));
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"viaTailnet\":true"));
+    TEST_ASSERT_EQUAL_UINT32(1, plugin.getSuccessCount());
+}
+
+void test_dtn_portal_discovery_tailnet_direct_routed() {
+    s_discNowSec = 300;
+    MockDiscoveryHttpTransport mockHttp;
+    mockHttp.useUrlRouting = true;
+    mockHttp.nextGetSuccess = false;
+    mockHttp.directTailnetSuccess = true;
+    strncpy(mockHttp.mockDirectResponse,
+            "{\"ok\":true,\"localIp\":\"192.168.43.99\",\"externalIp\":\"100.64.0.11\",\"tailnetIp\":\"100.64.0.11\",\"targetHost\":\"100.64.0.11\",\"viaTailnet\":true,\"behindNat\":false}",
+            sizeof(mockHttp.mockDirectResponse) - 1);
+
+    DtnPortalDiscoveryPlugin plugin(&mockHttp);
+    plugin.setDiscoveryUrl("https://api-dtn.synergon-lab.xyz/api/discovery/register");
+    plugin.setTailnetProbe(true, 4559, "http://100.64.0.2:30896/api/discovery/register", 1500);
+    plugin.setIntervals(15, 60);
+    plugin.setTimeProviderSec(getMockDiscSec);
+
+    muon::wifi::WifiManager::clearAps();
+    muon::wifi::WifiManager::addAp("Fyre Galaxy S24 Ultra", "shvnhthsfvgwcvb");
+    muon::wifi::WifiManager::simulateDisconnect(0);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    TEST_ASSERT_TRUE(plugin.begin());
+    muon::wifi::WifiManager::simulateConnect("192.168.43.99", 0, "192.168.43.1");
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    plugin.tick();
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.getCallCount);
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.callCount);
+    TEST_ASSERT_EQUAL_STRING("http://100.64.0.2:30896/api/discovery/register", mockHttp.lastUrl);
+    TEST_ASSERT_TRUE(plugin.isViaTailnet());
+    TEST_ASSERT_EQUAL_STRING("100.64.0.11", plugin.getDetectedTailnetIp());
+    TEST_ASSERT_EQUAL_UINT32(1, plugin.getSuccessCount());
+}
+
+void test_dtn_portal_discovery_non_tailnet_fallback() {
+    s_discNowSec = 400;
+    MockDiscoveryHttpTransport mockHttp;
+    mockHttp.useUrlRouting = true;
+    mockHttp.nextGetSuccess = false;
+    mockHttp.directTailnetSuccess = false;
+    mockHttp.publicSuccess = true;
+    strncpy(mockHttp.mockPublicResponse,
+            "{\"ok\":true,\"targetHost\":\"10.1.73.57\",\"viaTailnet\":false,\"behindNat\":false}",
+            sizeof(mockHttp.mockPublicResponse) - 1);
+
+    DtnPortalDiscoveryPlugin plugin(&mockHttp);
+    plugin.setDiscoveryUrl("https://api-dtn.synergon-lab.xyz/api/discovery/register");
+    plugin.setTailnetProbe(true, 4559, "http://100.64.0.2:30896/api/discovery/register", 1500);
+    plugin.setIntervals(15, 60);
+    plugin.setTimeProviderSec(getMockDiscSec);
+
+    muon::wifi::WifiManager::clearAps();
+    muon::wifi::WifiManager::addAp("GGG", "22novembre1997@");
+    muon::wifi::WifiManager::simulateDisconnect(0);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    TEST_ASSERT_TRUE(plugin.begin());
+    muon::wifi::WifiManager::simulateConnect("10.1.73.57", 0, "10.0.0.1");
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    plugin.tick();
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.getCallCount);
+    TEST_ASSERT_EQUAL_INT(2, mockHttp.callCount); // direct failed, public fallback succeeded
+    TEST_ASSERT_EQUAL_STRING("https://api-dtn.synergon-lab.xyz/api/discovery/register", mockHttp.lastUrl);
+    TEST_ASSERT_FALSE(plugin.isViaTailnet());
+    TEST_ASSERT_EQUAL_STRING("", plugin.getDetectedTailnetIp());
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"localIp\":\"10.1.73.57\""));
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"viaTailnet\":false"));
+    TEST_ASSERT_EQUAL_UINT32(1, plugin.getSuccessCount());
 }
 
 // ============================================================================
@@ -948,6 +1126,9 @@ int main(int argc, char **argv) {
     // 7. Multi-AP Wi-Fi & DTN Portal Discovery
     RUN_TEST(test_wifi_manager_multi_ap_kconfig_and_rotation);
     RUN_TEST(test_dtn_portal_discovery_plugin_net_up_and_retry);
+    RUN_TEST(test_dtn_portal_discovery_tailnet_gateway_helper);
+    RUN_TEST(test_dtn_portal_discovery_tailnet_direct_routed);
+    RUN_TEST(test_dtn_portal_discovery_non_tailnet_fallback);
 
     return UNITY_END();
 }
