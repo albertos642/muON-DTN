@@ -1,0 +1,7 @@
+{
+    "name": "muon_plugin_dtn_portal_discovery",
+    "version": "1.0.0",
+    "description": "DTN Portal IP Discovery Plugin for IP-enabled muON Gateways",
+    "frameworks": "*",
+    "platforms": "*"
+}

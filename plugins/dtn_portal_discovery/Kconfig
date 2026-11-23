@@ -1,0 +1,46 @@
+# @file Kconfig
+# @brief Configuration menu for DTN Portal IP Discovery Plugin (dtn-portal-discovery).
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_PLUGIN_DTN_PORTAL_DISCOVERY
+    bool "DTN Portal IP Discovery Plugin (dtn-portal-discovery)"
+    depends on MUON_NET_SOCKETS
+    default y if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+    default n
+    help
+      Enables automatic registration of this IP-capable gateway node with the
+      DTN Portal Control Backend upon IP network acquisition or AP handover.
+      Only selectable on boards equipped with a TCP/IP network stack.
+
+if MUON_PLUGIN_DTN_PORTAL_DISCOVERY
+
+    config MUON_PORTAL_DISCOVERY_URL
+        string "DTN Portal Discovery API Endpoint URL"
+        default "https://api-dtn.synergon-lab.xyz/api/discovery/register"
+        help
+          Full HTTP/HTTPS POST endpoint URL of the dtn-control-backend discovery service.
+
+    config MUON_PORTAL_DISCOVERY_NODE_ID
+        string "Registered Portal Node ID"
+        default "muon-supergateway"
+        help
+          Node identifier in the DTN Portal database to update with current IP/SSID metadata.
+
+    config MUON_PORTAL_DISCOVERY_RETRY_SEC
+        int "Discovery Retry Interval on HTTP Failure (seconds)"
+        default 15
+        range 5 300
+        help
+          Interval before retrying portal registration if an HTTP POST attempt fails.
+
+    config MUON_PORTAL_DISCOVERY_HEARTBEAT_SEC
+        int "Periodic Portal Refresh Heartbeat (seconds, 0 = only on IP change)"
+        default 300
+        range 0 3600
+        help
+          Periodic interval to re-confirm current IP and SSID with the DTN portal.
+
+endif # MUON_PLUGIN_DTN_PORTAL_DISCOVERY

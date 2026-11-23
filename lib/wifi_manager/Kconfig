@@ -18,22 +18,94 @@ menuconfig MUON_WIFI_ENABLED
 if MUON_WIFI_ENABLED
 
 config MUON_WIFI_SSID
-    string "Wi-Fi Network SSID"
+    string "Primary Wi-Fi Network SSID (Legacy Alias / AP 1)"
     default "GGG"
     help
-      Service Set Identifier of target Wi-Fi access point.
+      Service Set Identifier of primary target Wi-Fi access point.
 
 config MUON_WIFI_PASSWORD
-    string "Wi-Fi WPA2/WPA3 Password"
+    string "Primary Wi-Fi WPA2/WPA3 Password (Legacy Alias / AP 1)"
     default "22novembre1997@"
     help
-      Pre-shared key / password for Wi-Fi authentication.
+      Pre-shared key / password for primary Wi-Fi authentication.
+
+config MUON_WIFI_RETRIES_PER_AP
+    int "Consecutive Retries per AP Before Switching"
+    default 3
+    range 1 20
+    help
+      Number of failed connection attempts on the current AP before opportunistically switching to the next configured AP.
 
 config MUON_WIFI_MAX_RETRY
     int "Maximum Wi-Fi Reconnection Retries"
     default 10
     range 1 50
     help
-      Number of reconnection attempts before entering backoff.
+      Legacy maximum retry counter for initial association reporting.
+
+menu "Multi-AP Opportunistic Wi-Fi Profiles"
+
+    config MUON_WIFI_AP_1_ENABLE
+        bool "AP 1: Enable Primary Wi-Fi Profile"
+        default y
+        help
+          Enable primary Wi-Fi AP entry (uses MUON_WIFI_SSID / MUON_WIFI_PASSWORD).
+
+    if MUON_WIFI_AP_1_ENABLE
+        config MUON_WIFI_AP_1_SSID
+            string "AP 1: SSID"
+            default MUON_WIFI_SSID
+
+        config MUON_WIFI_AP_1_PASSWORD
+            string "AP 1: Password"
+            default MUON_WIFI_PASSWORD
+    endif
+
+    config MUON_WIFI_AP_2_ENABLE
+        bool "AP 2: Enable Secondary Wi-Fi Profile"
+        default y if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default n
+        help
+          Enable secondary fallback/opportunistic Wi-Fi AP entry.
+
+    if MUON_WIFI_AP_2_ENABLE
+        config MUON_WIFI_AP_2_SSID
+            string "AP 2: SSID"
+            default "Fyre Galaxy S24 Ultra"
+
+        config MUON_WIFI_AP_2_PASSWORD
+            string "AP 2: Password"
+            default "shvnhthsfvgwcvb"
+    endif
+
+    config MUON_WIFI_AP_3_ENABLE
+        bool "AP 3: Enable Tertiary Wi-Fi Profile"
+        default n
+
+    if MUON_WIFI_AP_3_ENABLE
+        config MUON_WIFI_AP_3_SSID
+            string "AP 3: SSID"
+            default ""
+
+        config MUON_WIFI_AP_3_PASSWORD
+            string "AP 3: Password"
+            default ""
+    endif
+
+    config MUON_WIFI_AP_4_ENABLE
+        bool "AP 4: Enable Quaternary Wi-Fi Profile"
+        default n
+
+    if MUON_WIFI_AP_4_ENABLE
+        config MUON_WIFI_AP_4_SSID
+            string "AP 4: SSID"
+            default ""
+
+        config MUON_WIFI_AP_4_PASSWORD
+            string "AP 4: Password"
+            default ""
+    endif
+
+endmenu
 
 endif # MUON_WIFI_ENABLED

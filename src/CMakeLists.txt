@@ -21,6 +21,7 @@ idf_component_register(
         "../lib/uart_cobs_cl/src/EspUsbSerialJtagStream.cpp"
         "../lib/uart_cobs_cl/src/CobsCodec.cpp"
         "../lib/uart_cobs_cl/src/Crc16Ccitt.cpp"
+        "../plugins/dtn_portal_discovery/src/DtnPortalDiscoveryPlugin.cpp"
     INCLUDE_DIRS 
         "."
         "../include"
@@ -29,6 +30,7 @@ idf_component_register(
         "../lib/routing/include"
         "../lib/lora_cl/include"
         "../lib/uart_cobs_cl/include"
+        "../plugins/dtn_portal_discovery/include"
     REQUIRES 
         ggg
         driver
@@ -37,4 +39,6 @@ idf_component_register(
         esp_timer
         esp_hw_support
         esp_driver_usb_serial_jtag
+        esp_http_client
+        mbedtls
 )

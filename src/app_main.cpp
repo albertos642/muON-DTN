@@ -41,8 +41,14 @@
 #include <muon/uartcobs/EspUartStream.h>
 #include <muon/uartcobs/EspUsbSerialJtagStream.h>
 
+#if defined(CONFIG_MUON_PLUGIN_DTN_PORTAL_DISCOVERY)
+#include <muon/plugins/DtnPortalDiscoveryPlugin.h>
+#endif
+
 #include <muon/common/Logger.h>
 #include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static const char* TAG = "muON-ESP32S3";
 
@@ -187,6 +193,10 @@ static muon::tcpcl::TcpConvergenceLayer s_tcpcl(
 );
 #endif
 
+#if defined(CONFIG_MUON_PLUGIN_DTN_PORTAL_DISCOVERY)
+static muon::plugins::DtnPortalDiscoveryPlugin s_portalDiscoveryPlugin;
+#endif
+
 #if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
 // UART-COBS Gateway Stream and Convergence Layer (USB-Serial-JTAG or Hardware UART)
 #if defined(CONFIG_MUON_UART_ESP_USE_HARDWARE_UART)
@@ -241,11 +251,33 @@ static void clmTickTask(void* pvParameters) {
         // Periodic diagnostic heartbeat (every 5 seconds)
 #if !defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
         if (tickCounter % 500 == 0) {
-            ESP_LOGI(TAG, "[ModemHeartbeat] IP=%s, GPIO38=%d, RX_Active=%d, DTN_Authoritative=%d",
+            ESP_LOGI(TAG, "[ModemHeartbeat] SSID='%s' IP=%s, GPIO38=%d, RX_Active=%d, Custody=%u, DTN_Authoritative=%d",
+                     muon::wifi::WifiManager::getCurrentSsid(),
                      muon::wifi::WifiManager::getIpAddress(),
                      gpio_get_level(static_cast<gpio_num_t>(s_lr1121Pins.irqPin)),
                      s_lr1121Modem.isRxInProgress() ? 1 : 0,
+                     static_cast<unsigned>(s_bundleAgent.getMetadataTable().count()),
                      s_timeProvider.isAuthoritative() ? 1 : 0);
+        }
+
+        // Non-blocking serial diagnostic console commands (S=status, D=disconnect Wi-Fi, R=reconnect Wi-Fi)
+        char cmdCh = 0;
+        if (read(STDIN_FILENO, &cmdCh, 1) > 0) {
+            if (cmdCh == 'S' || cmdCh == 's') {
+                ESP_LOGI(TAG, "[Diag] Wi-Fi=%s SSID='%s' IP='%s' | Custody=%u/%u | Storage=%u",
+                         muon::wifi::WifiManager::isConnected() ? "UP" : "DOWN",
+                         muon::wifi::WifiManager::getCurrentSsid(),
+                         muon::wifi::WifiManager::getIpAddress(),
+                         static_cast<unsigned>(s_bundleAgent.getMetadataTable().count()),
+                         static_cast<unsigned>(s_bundleAgent.getMetadataTable().capacity()),
+                         static_cast<unsigned>(s_ramStorage.getCommittedCount()));
+            } else if (cmdCh == 'D' || cmdCh == 'd') {
+                ESP_LOGW(TAG, "[Diag] Manual Wi-Fi DISCONNECT requested (Store-And-Forward test)");
+                muon::wifi::WifiManager::disconnect();
+            } else if (cmdCh == 'R' || cmdCh == 'r') {
+                ESP_LOGI(TAG, "[Diag] Manual Wi-Fi RECONNECT requested");
+                muon::wifi::WifiManager::reconnect();
+            }
         }
 #endif
 
@@ -354,21 +386,37 @@ extern "C" void app_main(void) {
 #endif
 
 #if defined(CONFIG_MUON_WIFI_ENABLED)
-    // 6. Connect to Wi-Fi Network & SNTP Clock Synchronization
-    ESP_LOGI(TAG, "Starting Wi-Fi Station Manager...");
-    const char* wifiSsid = CONFIG_MUON_WIFI_SSID;
-    const char* wifiPassword = CONFIG_MUON_WIFI_PASSWORD;
-    bool wifiOk = muon::wifi::WifiManager::initStation(wifiSsid, wifiPassword, 10000);
+    // 6. Connect to Wi-Fi Network Opportunistically & SNTP Clock Synchronization
+    ESP_LOGI(TAG, "Starting Multi-AP Wi-Fi Station Manager...");
+    size_t apLoaded = muon::wifi::WifiManager::initFromKconfig();
+    ESP_LOGI(TAG, "Loaded %u AP profiles from Kconfig.", (unsigned)apLoaded);
+    bool wifiOk = muon::wifi::WifiManager::initStationMultiAp(10000);
     if (wifiOk) {
-        ESP_LOGI(TAG, "Wi-Fi Connected! IP Address: %s", muon::wifi::WifiManager::getIpAddress());
+        ESP_LOGI(TAG, "Wi-Fi Connected to '%s'! IP Address: %s",
+                 muon::wifi::WifiManager::getCurrentSsid(),
+                 muon::wifi::WifiManager::getIpAddress());
     } else {
-        ESP_LOGW(TAG, "Wi-Fi connection pending; will continue background reconnection");
+        ESP_LOGW(TAG, "Wi-Fi connection pending; will continue multi-AP background rotation");
     }
 
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
     esp_sntp_setservername(0, "pool.ntp.org");
     esp_sntp_init();
     ESP_LOGI(TAG, "SNTP service initialized for authoritative DTN time synchronization.");
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_DTN_PORTAL_DISCOVERY)
+    if (s_portalDiscoveryPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&s_portalDiscoveryPlugin);
+        ESP_LOGI(TAG, "dtn-portal-discovery plugin registered (-> %s)", CONFIG_MUON_PORTAL_DISCOVERY_URL);
+    }
+#endif
+
+#if !defined(CONFIG_MUON_UART_ESP_SILENCE_CONSOLE_LOGS)
+    int stdinFlags = fcntl(STDIN_FILENO, F_GETFL, 0);
+    if (stdinFlags >= 0) {
+        fcntl(STDIN_FILENO, F_SETFL, stdinFlags | O_NONBLOCK);
+    }
 #endif
 
 #if defined(CONFIG_MUON_UDPCL_ENABLED)
