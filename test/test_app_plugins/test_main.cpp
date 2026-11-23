@@ -16,6 +16,8 @@
 #include <muon/plugins/RtcDs3231Plugin.h>
 #include <muon/plugins/LedActuatorPlugin.h>
 #include <muon/plugins/MuonDebugPlugin.h>
+#include <muon/plugins/DtnPortalDiscoveryPlugin.h>
+#include <muon/wifi/WifiManager.h>
 #include <ggg/plugins/SerialConsolePlugin.h>
 #include <ggg/plugins/GGGDebugPlugin.h>
 #include <ggg/plugins/StatusLedPlugin.h>
@@ -796,6 +798,115 @@ void test_status_led_plugin_and_arbitration() {
 }
 
 // ============================================================================
+// 7. Multi-AP WifiManager & dtn-portal-discovery Plugin Tests
+// ============================================================================
+class MockDiscoveryHttpTransport : public IDiscoveryHttpTransport {
+public:
+    bool nextSuccess = true;
+    int callCount = 0;
+    char lastUrl[192] = {};
+    char lastJson[384] = {};
+
+    bool postJson(const char* url,
+                  const char* jsonBody,
+                  char* respBuf,
+                  size_t respBufSize,
+                  int* outStatusCode = nullptr) override
+    {
+        callCount++;
+        strncpy(lastUrl, url, sizeof(lastUrl) - 1);
+        strncpy(lastJson, jsonBody, sizeof(lastJson) - 1);
+        if (respBuf && respBufSize > 0) {
+            strncpy(respBuf, nextSuccess ? "{\"ok\":true}" : "{\"error\":\"fail\"}", respBufSize - 1);
+        }
+        if (outStatusCode) {
+            *outStatusCode = nextSuccess ? 200 : 500;
+        }
+        return nextSuccess;
+    }
+};
+
+static uint32_t s_discNowSec = 10;
+static uint32_t getMockDiscSec() { return s_discNowSec; }
+
+void test_wifi_manager_multi_ap_kconfig_and_rotation() {
+    muon::wifi::WifiManager::clearAps();
+    TEST_ASSERT_EQUAL_size_t(0, muon::wifi::WifiManager::getApCount());
+
+    TEST_ASSERT_TRUE(muon::wifi::WifiManager::addAp("GGG", "22novembre1997@"));
+    TEST_ASSERT_TRUE(muon::wifi::WifiManager::addAp("Fyre Galaxy S24 Ultra", "shvnhthsfvgwcvb"));
+    TEST_ASSERT_EQUAL_size_t(2, muon::wifi::WifiManager::getApCount());
+    TEST_ASSERT_EQUAL_STRING("GGG", muon::wifi::WifiManager::getCurrentSsid());
+
+    // Simulate AP switch
+    TEST_ASSERT_TRUE(muon::wifi::WifiManager::rotateNextAp());
+    TEST_ASSERT_EQUAL_STRING("Fyre Galaxy S24 Ultra", muon::wifi::WifiManager::getCurrentSsid());
+    TEST_ASSERT_EQUAL_size_t(1, muon::wifi::WifiManager::getCurrentApIndex());
+
+    // Simulate IP acquisition emits MUON_EVT_NET_UP
+    muon::wifi::WifiManager::simulateConnect("192.168.43.120", 1);
+    TEST_ASSERT_TRUE(muon::wifi::WifiManager::isConnected());
+    TEST_ASSERT_EQUAL_STRING("192.168.43.120", muon::wifi::WifiManager::getIpAddress());
+    muon::wifi::WifiManager::simulateDisconnect(0);
+    TEST_ASSERT_FALSE(muon::wifi::WifiManager::isConnected());
+}
+
+void test_dtn_portal_discovery_plugin_net_up_and_retry() {
+    s_discNowSec = 100;
+    MockDiscoveryHttpTransport mockHttp;
+    DtnPortalDiscoveryPlugin plugin(&mockHttp);
+    plugin.setDiscoveryUrl("https://api-dtn.synergon-lab.xyz/api/discovery/register");
+    plugin.setNodeId("muon-supergateway");
+    plugin.setEid("ipn:268500004.1");
+    plugin.setIntervals(10, 0);
+    plugin.setTimeProviderSec(getMockDiscSec);
+
+    muon::wifi::WifiManager::clearAps();
+    muon::wifi::WifiManager::addAp("GGG", "22novembre1997@");
+    muon::wifi::WifiManager::simulateDisconnect(0);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    TEST_ASSERT_TRUE(plugin.begin());
+
+    // First attempt fails (HTTP 500) -> plugin must queue retry
+    mockHttp.nextSuccess = false;
+    muon::wifi::WifiManager::simulateConnect("10.1.73.57", 0);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    plugin.tick(); // executes at s_discNowSec = 100 -> fails
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.callCount);
+    TEST_ASSERT_EQUAL_UINT32(1, plugin.getFailCount());
+    TEST_ASSERT_TRUE(plugin.isPendingNotify());
+
+    // Verify JSON format includes nodeId, localIp, ssid
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"nodeId\":\"muon-supergateway\""));
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"localIp\":\"10.1.73.57\""));
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"ssid\":\"GGG\""));
+
+    // At t=105 (before retrySec=10), no extra POST
+    s_discNowSec = 105;
+    plugin.tick();
+    TEST_ASSERT_EQUAL_INT(1, mockHttp.callCount);
+
+    // At t=110 (retrySec elapsed) with HTTP 200 -> succeeds and clears pending!
+    mockHttp.nextSuccess = true;
+    s_discNowSec = 110;
+    plugin.tick();
+    TEST_ASSERT_EQUAL_INT(2, mockHttp.callCount);
+    TEST_ASSERT_EQUAL_UINT32(1, plugin.getSuccessCount());
+    TEST_ASSERT_FALSE(plugin.isPendingNotify());
+
+    // IP/AP change -> immediately triggers new registration
+    muon::wifi::WifiManager::addAp("Fyre Galaxy S24 Ultra", "shvnhthsfvgwcvb");
+    muon::wifi::WifiManager::simulateConnect("192.168.137.42", 1);
+    while (SystemBus::getInstance().dispatchOne()) {}
+    plugin.tick();
+    TEST_ASSERT_EQUAL_INT(3, mockHttp.callCount);
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"localIp\":\"192.168.137.42\""));
+    TEST_ASSERT_NOT_NULL(strstr(mockHttp.lastJson, "\"ssid\":\"Fyre Galaxy S24 Ultra\""));
+}
+
+// ============================================================================
 // Main Unity Test Runner
 // ============================================================================
 int main(int argc, char **argv) {
@@ -833,6 +944,10 @@ int main(int argc, char **argv) {
     // 6. Serial Console, Debug Observers & Status LED
     RUN_TEST(test_serial_console_and_debug_plugins);
     RUN_TEST(test_status_led_plugin_and_arbitration);
+
+    // 7. Multi-AP Wi-Fi & DTN Portal Discovery
+    RUN_TEST(test_wifi_manager_multi_ap_kconfig_and_rotation);
+    RUN_TEST(test_dtn_portal_discovery_plugin_net_up_and_retry);
 
     return UNITY_END();
 }

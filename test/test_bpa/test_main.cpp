@@ -468,6 +468,10 @@ void test_bundle_agent_tx_success_and_failure(void) {
     ggg::hal::RamStorage storage;
     MockTimeProvider timeProvider;
     BundleAgent agent(&storage, &timeProvider, nullptr);
+    RetryConfig finCfg = agent.getRetryConfig();
+    finCfg.unlimitedRetries = false;
+    finCfg.maxRetries = 3;
+    agent.setRetryConfig(finCfg);
     TEST_ASSERT_TRUE(agent.init({ 1, 1 }));
 
     // Send local bundle
@@ -519,6 +523,206 @@ void test_bundle_agent_tx_success_and_failure(void) {
 }
 
 // ============================================================================
+// 5. BPA Retry Policy & Event-Driven Store-And-Forward Tests
+// ============================================================================
+
+void test_bpa_retry_policy_exponential_and_timed_dispatch(void) {
+    ggg::system::SystemBus& bus = ggg::system::SystemBus::getInstance();
+    bus.reset();
+
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    timeProvider.currentDtnTime = 1000;
+
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    RetryConfig cfg = { RetryBackoffPolicy::EXPONENTIAL, false, 5, 4, 20, 4, 10, true };
+    agent.setRetryConfig(cfg);
+    TEST_ASSERT_TRUE(agent.init({ 1, 1 }));
+
+    MockEventListener listener;
+    bus.subscribe(&listener);
+
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 2, 1 }, (const uint8_t*)"RETRY", 5, 1, 500));
+    while (bus.dispatchOne()) {} // Dispatch initial ROUTE_REQ
+
+    BundleMetadata oldest;
+    TEST_ASSERT_TRUE(agent.getMetadataTable().getOldest(0, oldest));
+    ggg::hal::StorageHandle_t handle = oldest.storageHandle;
+
+    // Backoff curve check: attempt 1 -> 4s, attempt 2 -> 8s, attempt 3 -> 16s, attempt 4 -> 20s (capped)
+    TEST_ASSERT_EQUAL_UINT32(4, agent.computeBackoffSec(1));
+    TEST_ASSERT_EQUAL_UINT32(8, agent.computeBackoffSec(2));
+    TEST_ASSERT_EQUAL_UINT32(16, agent.computeBackoffSec(3));
+    TEST_ASSERT_EQUAL_UINT32(20, agent.computeBackoffSec(4));
+
+    // Failure #1 at t=1000 -> nextRetryTime = 1004
+    ggg::system::SystemEvent failEv = {};
+    failEv.type = MUON_EVT_TX_FAILURE;
+    failEv.source = 2;
+    failEv.payload.u32[0] = handle;
+    failEv.payload.u32[1] = MUON_TX_FAIL_TRANSIENT;
+    bus.publish(failEv);
+    while (bus.dispatchOne()) {}
+
+    BundleMetadata* m = agent.getMetadataTable().find(handle);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_EQUAL_UINT32(1004, m->nextRetryTime);
+    TEST_ASSERT_TRUE((m->retryFlags & BUNDLE_FLAG_RETRY_PENDING) != 0);
+
+    // Tick at t=1003 -> should NOT retry yet
+    listener.reset();
+    timeProvider.currentDtnTime = 1003;
+    agent.tick();
+    while (bus.dispatchOne()) {}
+    TEST_ASSERT_NOT_EQUAL(MUON_EVT_ROUTE_REQ, listener.lastEventType);
+
+    // Tick at t=1004 -> MUST emit MUON_EVT_ROUTE_REQ
+    listener.reset();
+    timeProvider.currentDtnTime = 1004;
+    agent.tick();
+    while (bus.dispatchOne()) {}
+    TEST_ASSERT_EQUAL_UINT16(MUON_EVT_ROUTE_REQ, listener.lastEventType);
+    TEST_ASSERT_EQUAL_UINT32(handle, listener.lastPayloadU32);
+}
+
+void test_bpa_retry_policy_fixed_random_bounds(void) {
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    RetryConfig cfg = { RetryBackoffPolicy::FIXED_RANDOM, false, 3, 5, 60, 10, 25, true };
+    agent.setRetryConfig(cfg);
+
+    for (uint8_t i = 1; i <= 20; ++i) {
+        uint32_t d = agent.computeBackoffSec(i);
+        TEST_ASSERT_TRUE(d >= 10 && d <= 25);
+    }
+}
+
+void test_bpa_retry_limit_unlimited_until_ttl(void) {
+    ggg::system::SystemBus& bus = ggg::system::SystemBus::getInstance();
+    bus.reset();
+
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    timeProvider.currentDtnTime = 1000;
+
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    RetryConfig cfg = { RetryBackoffPolicy::FIXED_INTERVAL, true, 1, 2, 10, 2, 10, true };
+    agent.setRetryConfig(cfg);
+    TEST_ASSERT_TRUE(agent.init({ 1, 1 }));
+
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 2, 1 }, (const uint8_t*)"INF", 3, 1, 60)); // expires at 1060
+    while (bus.dispatchOne()) {}
+
+    BundleMetadata oldest;
+    TEST_ASSERT_TRUE(agent.getMetadataTable().getOldest(0, oldest));
+    ggg::hal::StorageHandle_t handle = oldest.storageHandle;
+
+    // 10 consecutive failures MUST NOT drop the bundle because unlimitedRetries == true
+    for (int i = 0; i < 10; ++i) {
+        ggg::system::SystemEvent failEv = {};
+        failEv.type = MUON_EVT_TX_FAILURE;
+        failEv.payload.u32[0] = handle;
+        failEv.payload.u32[1] = MUON_TX_FAIL_TRANSIENT;
+        bus.publish(failEv);
+        while (bus.dispatchOne()) {}
+    }
+
+    BundleMetadata* m = agent.getMetadataTable().find(handle);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_EQUAL_UINT8(10, m->localRetryCount);
+    TEST_ASSERT_EQUAL_size_t(3 + 31, storage.getSize(handle) > 0 ? 34 : 0); // Still in storage
+
+    // Advance past BPv7 TTL (t=1061) -> tick() purges expired bundle cleanly
+    timeProvider.currentDtnTime = 1061;
+    agent.tick();
+    TEST_ASSERT_NULL(agent.getMetadataTable().find(handle));
+    TEST_ASSERT_EQUAL_size_t(0, storage.getSize(handle));
+}
+
+void test_bpa_event_driven_ip_link_gating_store_and_forward(void) {
+    ggg::system::SystemBus& bus = ggg::system::SystemBus::getInstance();
+    bus.reset();
+
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    timeProvider.currentDtnTime = 1000;
+
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    RetryConfig cfg = { RetryBackoffPolicy::EXPONENTIAL, false, 3, 2, 20, 2, 5, true };
+    agent.setRetryConfig(cfg);
+    TEST_ASSERT_TRUE(agent.init({ 1, 1 }));
+
+    MockEventListener listener;
+    bus.subscribe(&listener);
+
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 268484800, 6 }, (const uint8_t*)"TELEM", 5, 1, 3600));
+    while (bus.dispatchOne()) {}
+
+    BundleMetadata oldest;
+    TEST_ASSERT_TRUE(agent.getMetadataTable().getOldest(0, oldest));
+    ggg::hal::StorageHandle_t handle = oldest.storageHandle;
+
+    // Report TX_FAILURE caused by IP LINK_DOWN (Wi-Fi disconnected)
+    ggg::system::SystemEvent failEv = {};
+    failEv.type = MUON_EVT_TX_FAILURE;
+    failEv.source = 2; // TCPCL
+    failEv.payload.u32[0] = handle;
+    failEv.payload.u32[1] = MUON_TX_FAIL_LINK_DOWN;
+    bus.publish(failEv);
+    while (bus.dispatchOne()) {}
+
+    // Retries must be suspended (WAITING_IP) and retryCount MUST stay 0
+    BundleMetadata* m = agent.getMetadataTable().find(handle);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_EQUAL_UINT8(0, m->localRetryCount);
+    TEST_ASSERT_TRUE((m->retryFlags & BUNDLE_FLAG_WAITING_IP) != 0);
+
+    // Even after 100s of tick() polling while Wi-Fi is down, BPA MUST NOT retry
+    listener.reset();
+    timeProvider.currentDtnTime = 1100;
+    agent.tick();
+    while (bus.dispatchOne()) {}
+    TEST_ASSERT_NOT_EQUAL(MUON_EVT_ROUTE_REQ, listener.lastEventType);
+
+    // Now simulate Wi-Fi recovery (MUON_EVT_NET_UP) -> BPA MUST dispatch immediately!
+    listener.reset();
+    ggg::system::SystemEvent netEv = {};
+    netEv.type = MUON_EVT_NET_UP;
+    netEv.payload.u32[0] = 0x0A014939; // 10.1.73.57
+    bus.publish(netEv);
+    while (bus.dispatchOne()) {}
+
+    TEST_ASSERT_EQUAL_UINT16(MUON_EVT_ROUTE_REQ, listener.lastEventType);
+    TEST_ASSERT_EQUAL_UINT32(handle, listener.lastPayloadU32);
+    TEST_ASSERT_TRUE((m->retryFlags & BUNDLE_FLAG_WAITING_IP) == 0);
+}
+
+void test_metadata_purge_sntp_epoch_transition(void) {
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    timeProvider.currentDtnTime = 25; // Boot uptime before SNTP sync
+
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(agent.init({ 1, 1 }));
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 2, 1 }, (const uint8_t*)"OFFLINE", 7, 1, 3600));
+
+    BundleMetadata oldest;
+    TEST_ASSERT_TRUE(agent.getMetadataTable().getOldest(0, oldest));
+    ggg::hal::StorageHandle_t handle = oldest.storageHandle;
+    TEST_ASSERT_EQUAL_UINT32(3625, oldest.expirationTime);
+
+    // SNTP syncs! Clock jumps from 25 to year-2026 DTN epoch (~848,000,000)
+    timeProvider.currentDtnTime = 848735000UL;
+    agent.tick();
+
+    // Bundle MUST NOT be purged as expired during epoch transition!
+    BundleMetadata* survived = agent.getMetadataTable().find(handle);
+    TEST_ASSERT_NOT_NULL(survived);
+    TEST_ASSERT_TRUE(survived->expirationTime >= 848735000UL);
+}
+
+// ============================================================================
 // Main Unity Test Runner
 // ============================================================================
 
@@ -537,6 +741,11 @@ int main(int argc, char **argv) {
     RUN_TEST(test_bundle_agent_rx_and_local_delivery);
     RUN_TEST(test_bundle_agent_expired_rx_drop);
     RUN_TEST(test_bundle_agent_tx_success_and_failure);
+    RUN_TEST(test_bpa_retry_policy_exponential_and_timed_dispatch);
+    RUN_TEST(test_bpa_retry_policy_fixed_random_bounds);
+    RUN_TEST(test_bpa_retry_limit_unlimited_until_ttl);
+    RUN_TEST(test_bpa_event_driven_ip_link_gating_store_and_forward);
+    RUN_TEST(test_metadata_purge_sntp_epoch_transition);
 
     return UNITY_END();
 }
