@@ -92,6 +92,7 @@ private:
 
     uint8_t _txBuffer[MTU_BUFFER_SIZE];
     uint8_t _rxBuffer[MTU_BUFFER_SIZE];
+    bool _linkAvailable;
 
     uint32_t getNowMs();
     void sendKeepalive();
@@ -127,7 +128,10 @@ public:
     void setAutoPeerDiscovery(bool enabled) { _autoPeerDiscovery = enabled; }
     void setTimeProvider(UdpTimeProviderFn fn) { _timeProvider = fn; }
     void setDialect(IUdpDialect* dialect);
+    void setLinkAvailable(bool available) { _linkAvailable = available; }
 
+    bool requiresIpNetwork() const override { return true; }
+    bool isLinkAvailable() const override;
     bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 };

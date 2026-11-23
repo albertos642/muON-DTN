@@ -20,8 +20,34 @@ BundleAgent::BundleAgent(ggg::hal::IStorage* storage,
       _timeProvider(timeProvider),
       _router(router),
       _localEid({0, 0}),
-      _currentSequenceNumber(0)
+      _currentSequenceNumber(0),
+      _prngState(0x9E3779B9UL)
 {
+#if defined(CONFIG_MUON_BPA_RETRY_POLICY_FIXED_RANDOM)
+    _retryConfig.policy = RetryBackoffPolicy::FIXED_RANDOM;
+#elif defined(CONFIG_MUON_BPA_RETRY_POLICY_FIXED_INTERVAL)
+    _retryConfig.policy = RetryBackoffPolicy::FIXED_INTERVAL;
+#else
+    _retryConfig.policy = RetryBackoffPolicy::EXPONENTIAL;
+#endif
+
+#if defined(CONFIG_MUON_BPA_RETRY_LIMIT_UNLIMITED)
+    _retryConfig.unlimitedRetries = true;
+#else
+    _retryConfig.unlimitedRetries = false;
+#endif
+
+    _retryConfig.maxRetries = static_cast<uint8_t>(CONFIG_MUON_BPA_MAX_RETRIES);
+    _retryConfig.baseSec = static_cast<uint32_t>(CONFIG_MUON_BPA_RETRY_BASE_SEC);
+    _retryConfig.maxSec = static_cast<uint32_t>(CONFIG_MUON_BPA_RETRY_MAX_SEC);
+    _retryConfig.randomMinSec = static_cast<uint32_t>(CONFIG_MUON_BPA_RETRY_RANDOM_MIN_SEC);
+    _retryConfig.randomMaxSec = static_cast<uint32_t>(CONFIG_MUON_BPA_RETRY_RANDOM_MAX_SEC);
+
+#if defined(CONFIG_MUON_BPA_EVENT_DRIVEN_RETRY)
+    _retryConfig.eventDrivenIpGating = true;
+#else
+    _retryConfig.eventDrivenIpGating = false;
+#endif
 }
 
 bool BundleAgent::init(const IpnEndpointId& localEid) {
@@ -48,7 +74,19 @@ void BundleAgent::onEvent(const ggg::system::SystemEvent& event) {
 
         case muon::events::MUON_EVT_TX_FAILURE: {
             ggg::hal::StorageHandle_t sessionHandle = static_cast<ggg::hal::StorageHandle_t>(event.payload.u32[0]);
-            handleTxFailure(sessionHandle);
+            uint8_t linkId = event.source;
+            uint32_t failReason = event.payload.u32[1];
+            handleTxFailure(sessionHandle, linkId, failReason);
+            break;
+        }
+
+        case muon::events::MUON_EVT_NET_UP: {
+            handleNetUp();
+            break;
+        }
+
+        case muon::events::MUON_EVT_NET_DOWN: {
+            MUON_LOG_LN("[BPA] MUON_EVT_NET_DOWN observed; IP-bound bundles will enter Store-And-Forward wait.");
             break;
         }
 
@@ -136,6 +174,9 @@ bool BundleAgent::sendLocalData(const IpnEndpointId& destination,
     meta.bpPriority = priority;
     meta.localRetryCount = 0;
     meta.localDynamicPriority = 0;
+    meta.nextRetryTime = 0;
+    meta.lastLinkId = 0xFF;
+    meta.retryFlags = BUNDLE_FLAG_IN_FLIGHT;
 
     if (!_metaTable.add(meta)) {
         MUON_LOG_LN("[BPA] ERROR: Failed to add metadata entry!");
@@ -215,6 +256,9 @@ bool BundleAgent::sendLocalDataFromStorage(const IpnEndpointId& destination,
     meta.bpPriority = priority;
     meta.localRetryCount = 0;
     meta.localDynamicPriority = 0;
+    meta.nextRetryTime = 0;
+    meta.lastLinkId = 0xFF;
+    meta.retryFlags = BUNDLE_FLAG_IN_FLIGHT;
 
     if (!_metaTable.add(meta)) {
         _storage->deleteRecord(bundleHandle);
@@ -372,6 +416,9 @@ void BundleAgent::handleRxReady(ggg::hal::StorageHandle_t bundleHandle) {
     meta.bpPriority = header.getPriority();
     meta.localRetryCount = 0;
     meta.localDynamicPriority = 0;
+    meta.nextRetryTime = 0;
+    meta.lastLinkId = 0xFF;
+    meta.retryFlags = BUNDLE_FLAG_IN_FLIGHT;
 
     _metaTable.add(meta);
 
@@ -418,7 +465,45 @@ void BundleAgent::handleTxSuccess(ggg::hal::StorageHandle_t sessionHandle) {
     }
 }
 
-void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle) {
+uint32_t BundleAgent::nextRandomU32() {
+    uint32_t x = _prngState;
+    if (x == 0) {
+        x = 0x9E3779B9UL;
+    }
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    _prngState = x;
+    return x;
+}
+
+uint32_t BundleAgent::computeBackoffSec(uint8_t retryCount) {
+    uint32_t base = (_retryConfig.baseSec > 0) ? _retryConfig.baseSec : 1;
+    uint32_t cap = (_retryConfig.maxSec >= base) ? _retryConfig.maxSec : base;
+
+    switch (_retryConfig.policy) {
+        case RetryBackoffPolicy::FIXED_INTERVAL:
+            return base;
+
+        case RetryBackoffPolicy::FIXED_RANDOM: {
+            uint32_t minS = (_retryConfig.randomMinSec > 0) ? _retryConfig.randomMinSec : 1;
+            uint32_t maxS = (_retryConfig.randomMaxSec >= minS) ? _retryConfig.randomMaxSec : minS;
+            uint32_t span = (maxS - minS) + 1;
+            return minS + (nextRandomU32() % span);
+        }
+
+        case RetryBackoffPolicy::EXPONENTIAL:
+        default: {
+            uint8_t shift = (retryCount > 0) ? static_cast<uint8_t>(retryCount - 1) : 0;
+            if (shift > 10) shift = 10;
+            uint64_t delay = static_cast<uint64_t>(base) << shift;
+            if (delay > cap) delay = cap;
+            return static_cast<uint32_t>(delay);
+        }
+    }
+}
+
+void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle, uint8_t linkId, uint32_t failReason) {
     if (sessionHandle == GGG_INVALID_HANDLE) {
         return;
     }
@@ -430,16 +515,34 @@ void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle) {
         return;
     }
 
+    meta->retryFlags &= static_cast<uint8_t>(~BUNDLE_FLAG_IN_FLIGHT);
+    meta->lastLinkId = linkId;
+
+    if (_retryConfig.eventDrivenIpGating && failReason == muon::events::MUON_TX_FAIL_LINK_DOWN) {
+        meta->retryFlags = BUNDLE_FLAG_WAITING_IP;
+        meta->nextRetryTime = 0;
+        MUON_LOG_STR("[BPA] IP Link Down on Link ");
+        MUON_LOG_U32(linkId);
+        MUON_LOG_STR(" for Handle ");
+        MUON_LOG_U32(sessionHandle);
+        MUON_LOG_LN(". Held in Store-And-Forward custody (retries suspended until MUON_EVT_NET_UP).");
+        return;
+    }
+
     meta->localRetryCount++;
     MUON_LOG_STR("[BPA] TX_FAILURE for Handle ");
     MUON_LOG_U32(sessionHandle);
     MUON_LOG_STR(". Retry: ");
     MUON_LOG_U32(meta->localRetryCount);
     MUON_LOG_STR("/");
-    MUON_LOG_U32(CONFIG_MUON_BPA_MAX_RETRIES);
-    MUON_LOG_LN("");
+    if (_retryConfig.unlimitedRetries) {
+        MUON_LOG_LN("INF");
+    } else {
+        MUON_LOG_U32(_retryConfig.maxRetries);
+        MUON_LOG_LN("");
+    }
 
-    if (meta->localRetryCount >= CONFIG_MUON_BPA_MAX_RETRIES) {
+    if (!_retryConfig.unlimitedRetries && meta->localRetryCount >= _retryConfig.maxRetries) {
         MUON_LOG_STR("[BPA] Maximum retries exceeded for Handle ");
         MUON_LOG_U32(sessionHandle);
         MUON_LOG_LN("! Dropping bundle and purging from storage.");
@@ -447,24 +550,115 @@ void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle) {
         if (_storage != nullptr) {
             _storage->deleteRecord(sessionHandle);
         }
-    } else {
-        // Apply congestion backoff offset
-        if (meta->localDynamicPriority > -10) {
-            meta->localDynamicPriority--;
-        }
+        return;
+    }
 
-        MUON_LOG_STR("[BPA] Bundle Handle ");
-        MUON_LOG_U32(sessionHandle);
-        MUON_LOG_STR(" kept in custody (DynamicPriority=");
-        MUON_LOG_I32(meta->localDynamicPriority);
-        MUON_LOG_LN(").");
+    // Apply congestion backoff offset and schedule non-blocking retry
+    if (meta->localDynamicPriority > -10) {
+        meta->localDynamicPriority--;
+    }
+
+    uint32_t delaySec = computeBackoffSec(meta->localRetryCount);
+    uint32_t now = _timeProvider ? _timeProvider->getDtnTimestamp() : 0;
+    meta->nextRetryTime = now + delaySec;
+    meta->retryFlags = BUNDLE_FLAG_RETRY_PENDING;
+
+    MUON_LOG_STR("[BPA] Bundle Handle ");
+    MUON_LOG_U32(sessionHandle);
+    MUON_LOG_STR(" kept in custody (Backoff=");
+    MUON_LOG_U32(delaySec);
+    MUON_LOG_STR("s, DynamicPriority=");
+    MUON_LOG_I32(meta->localDynamicPriority);
+    MUON_LOG_LN(").");
+}
+
+void BundleAgent::handleNetUp() {
+    uint32_t now = _timeProvider ? _timeProvider->getDtnTimestamp() : 0;
+    size_t dispatchedImmediate = 0;
+    uint32_t staggerOffset = 1;
+
+    MUON_LOG_STR("[BPA] MUON_EVT_NET_UP: Scanning Store-And-Forward custody queue (Active: ");
+    MUON_LOG_U32(_metaTable.count());
+    MUON_LOG_LN(")...");
+
+    for (size_t i = 0; i < BundleMetadataTable::MAX_ENTRIES; ++i) {
+        BundleMetadata* entry = _metaTable.getEntryAt(i);
+        if (!entry) {
+            continue;
+        }
+        bool waitingOnIp = (entry->retryFlags & BUNDLE_FLAG_WAITING_IP) != 0;
+        bool retryPending = (entry->retryFlags & BUNDLE_FLAG_RETRY_PENDING) != 0;
+
+        if (waitingOnIp || retryPending) {
+            if (dispatchedImmediate == 0) {
+                entry->retryFlags = BUNDLE_FLAG_IN_FLIGHT;
+                entry->nextRetryTime = 0;
+                dispatchedImmediate++;
+
+                MUON_LOG_STR("[BPA] Immediately resuming Handle ");
+                MUON_LOG_U32(entry->storageHandle);
+                MUON_LOG_LN(" upon IP link restoration.");
+
+                ggg::system::SystemEvent routeEv = {};
+                routeEv.type = muon::events::MUON_EVT_ROUTE_REQ;
+                routeEv.source = 0x01;
+                routeEv.priority = entry->bpPriority;
+                routeEv.payload.u32[0] = entry->storageHandle;
+                ggg::system::SystemBus::getInstance().publish(routeEv);
+            } else {
+                // Stagger subsequent queued bundles by 1s each so CLAs don't collide
+                entry->retryFlags = BUNDLE_FLAG_RETRY_PENDING;
+                entry->nextRetryTime = now + staggerOffset;
+                staggerOffset++;
+            }
+        }
     }
 }
 
 void BundleAgent::tick() {
-    if (_timeProvider != nullptr && _storage != nullptr) {
-        uint32_t now = _timeProvider->getDtnTimestamp();
-        _metaTable.purgeExpired(now, _storage);
+    if (_timeProvider == nullptr || _storage == nullptr) {
+        return;
+    }
+
+    uint32_t now = _timeProvider->getDtnTimestamp();
+    _metaTable.purgeExpired(now, _storage);
+
+    // Find best eligible bundle whose backoff timer has elapsed (max 1 dispatch per tick)
+    BundleMetadata* candidate = nullptr;
+    for (size_t i = 0; i < BundleMetadataTable::MAX_ENTRIES; ++i) {
+        BundleMetadata* entry = _metaTable.getEntryAt(i);
+        if (!entry) {
+            continue;
+        }
+        if ((entry->retryFlags & BUNDLE_FLAG_RETRY_PENDING) != 0 &&
+            (entry->retryFlags & BUNDLE_FLAG_WAITING_IP) == 0 &&
+            now >= entry->nextRetryTime)
+        {
+            if (candidate == nullptr ||
+                entry->bpPriority > candidate->bpPriority ||
+                (entry->bpPriority == candidate->bpPriority && entry->nextRetryTime < candidate->nextRetryTime))
+            {
+                candidate = entry;
+            }
+        }
+    }
+
+    if (candidate != nullptr) {
+        candidate->retryFlags = BUNDLE_FLAG_IN_FLIGHT;
+        candidate->nextRetryTime = 0;
+
+        MUON_LOG_STR("[BPA] Retrying custody Handle ");
+        MUON_LOG_U32(candidate->storageHandle);
+        MUON_LOG_STR(" (attempt #");
+        MUON_LOG_U32(candidate->localRetryCount + 1);
+        MUON_LOG_LN(").");
+
+        ggg::system::SystemEvent routeEv = {};
+        routeEv.type = muon::events::MUON_EVT_ROUTE_REQ;
+        routeEv.source = 0x01;
+        routeEv.priority = candidate->bpPriority;
+        routeEv.payload.u32[0] = candidate->storageHandle;
+        ggg::system::SystemBus::getInstance().publish(routeEv);
     }
 }
 

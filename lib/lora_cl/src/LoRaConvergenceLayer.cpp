@@ -663,6 +663,7 @@ void LoRaConvergenceLayer::tick() {
                 _isReconfigured = false;
                 MUON_LOG_LN("[LoRaCL] Restored default listening modulation.");
             }
+            _modem->startReceive();
 
             ggg::system::SystemEvent ev = {};
             ev.type = muon::events::MUON_EVT_TX_FAILURE;

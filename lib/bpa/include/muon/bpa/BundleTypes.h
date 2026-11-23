@@ -94,6 +94,11 @@ struct BundleHeader {
     }
 };
 
+// BundleMetadata retry state bitmasks
+constexpr uint8_t BUNDLE_FLAG_RETRY_PENDING = 0x01;
+constexpr uint8_t BUNDLE_FLAG_WAITING_IP    = 0x02;
+constexpr uint8_t BUNDLE_FLAG_IN_FLIGHT     = 0x04;
+
 /**
  * @brief In-memory indexing metadata for bundle custody and lifecycle management.
  * Strictly conforms to Specs/muON_API_Specification.md Section 3.
@@ -112,6 +117,11 @@ struct BundleMetadata {
     // Local Convergence Layer Metadata (Not transmitted in CBOR wire format)
     uint8_t  localRetryCount;       ///< Transmission failure counter
     int8_t   localDynamicPriority;  ///< Dynamic priority offset for congestion backoff
+
+    // Event-driven Store-And-Forward Scheduling Metadata
+    uint32_t nextRetryTime;         ///< Target DTN timestamp (s) for next scheduled retry
+    uint8_t  lastLinkId;            ///< Link ID that reported last failure (0xFF = unknown)
+    uint8_t  retryFlags;            ///< Bitmask of BUNDLE_FLAG_*
 };
 
 } // namespace bpa

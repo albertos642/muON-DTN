@@ -41,6 +41,16 @@ public:
     virtual bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) = 0;
 
     /**
+     * @brief Returns true if this convergence layer depends on an underlying IP/Wi-Fi network interface.
+     */
+    virtual bool requiresIpNetwork() const { return false; }
+
+    /**
+     * @brief Returns true if the physical/network link is currently operational for TX.
+     */
+    virtual bool isLinkAvailable() const { return true; }
+
+    /**
      * @brief Periodic non-blocking tick called by RTOS task to drive state machines,
      * duty cycle budgets, ACK timers, and async fragmentation.
      */

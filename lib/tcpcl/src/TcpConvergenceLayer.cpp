@@ -8,6 +8,7 @@
  */
 
 #include <muon/tcpcl/TcpConvergenceLayer.h>
+#include <muon/wifi/WifiManager.h>
 #include <muon/common/Logger.h>
 
 namespace muon {
@@ -35,6 +36,8 @@ TcpConvergenceLayer::TcpConvergenceLayer(uint8_t linkId,
       _connectedPort(0),
       _timeProvider(nullptr),
       _internalTickMs(0),
+      _connectStartMs(0),
+      _linkAvailable(true),
       _pendingTxBundleHandle(GGG_INVALID_HANDLE),
       _activeTxBundleHandle(GGG_INVALID_HANDLE)
 {
@@ -42,6 +45,42 @@ TcpConvergenceLayer::TcpConvergenceLayer(uint8_t linkId,
     _connectedIp[0] = '\0';
     clearPeers();
     initFromKconfig();
+}
+
+bool TcpConvergenceLayer::isLinkAvailable() const {
+    if (!_linkAvailable) {
+        return false;
+    }
+#if defined(CONFIG_MUON_WIFI_ENABLED) && defined(ESP_PLATFORM)
+    return muon::wifi::WifiManager::isConnected();
+#else
+    return true;
+#endif
+}
+
+void TcpConvergenceLayer::publishTxFailure(ggg::hal::StorageHandle_t bundleHandle, uint32_t reason) {
+    if (bundleHandle == GGG_INVALID_HANDLE) {
+        return;
+    }
+    ggg::system::SystemEvent failEvt = {};
+    failEvt.type = MUON_EVT_TX_FAILURE;
+    failEvt.source = _linkId;
+    failEvt.payload.u32[0] = bundleHandle;
+    failEvt.payload.u32[1] = reason;
+    ggg::system::SystemBus::getInstance().publish(failEvt);
+}
+
+void TcpConvergenceLayer::failAllPendingTx(uint32_t reason) {
+    if (_activeTxBundleHandle != GGG_INVALID_HANDLE) {
+        ggg::hal::StorageHandle_t h = _activeTxBundleHandle;
+        _activeTxBundleHandle = GGG_INVALID_HANDLE;
+        publishTxFailure(h, reason);
+    }
+    if (_pendingTxBundleHandle != GGG_INVALID_HANDLE) {
+        ggg::hal::StorageHandle_t h = _pendingTxBundleHandle;
+        _pendingTxBundleHandle = GGG_INVALID_HANDLE;
+        publishTxFailure(h, reason);
+    }
 }
 
 uint32_t TcpConvergenceLayer::getNowMs() {
@@ -218,12 +257,25 @@ size_t TcpConvergenceLayer::initFromKconfig() {
 bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     (void)qos;
     (void)destNode;
+    if (!isLinkAvailable()) {
+        if (_outboundClient.isConnected() || _outboundClient.isConnecting()) {
+            _outboundClient.close();
+            _clientDialect->reset();
+            _connectedIp[0] = '\0';
+            _connectedPort = 0;
+        }
+        MUON_LOG_LN("[TCPCL] IP link unavailable; deferring TX to BPA Store-And-Forward.");
+        return false;
+    }
+
     if (bundleHandle == GGG_INVALID_HANDLE || !_storage) {
-        ggg::system::SystemEvent failEvt = {};
-        failEvt.type = MUON_EVT_TX_FAILURE;
-        failEvt.source = _linkId;
-        failEvt.payload.u32[0] = bundleHandle;
-        ggg::system::SystemBus::getInstance().publish(failEvt);
+        return false;
+    }
+
+    if (_pendingTxBundleHandle != GGG_INVALID_HANDLE ||
+        _activeTxBundleHandle != GGG_INVALID_HANDLE ||
+        _clientDialect->isTransferInProgress()) {
+        MUON_LOG_LN("[TCPCL] Outbound pipeline busy; deferring bundle for retry.");
         return false;
     }
 
@@ -252,15 +304,8 @@ bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
 #endif
 
     if (targetIp[0] == '\0') {
-        ggg::system::SystemEvent failEvt = {};
-        failEvt.type = MUON_EVT_TX_FAILURE;
-        failEvt.source = _linkId;
-        failEvt.payload.u32[0] = bundleHandle;
-        ggg::system::SystemBus::getInstance().publish(failEvt);
         return false;
     }
-
-    _pendingTxBundleHandle = bundleHandle;
 
     // Check if currently connected to a different peer
     bool wrongPeer = false;
@@ -271,15 +316,10 @@ bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
     }
 
     if (wrongPeer) {
-        if (!_clientDialect->isTransferInProgress()) {
-            _outboundClient.close();
-            _clientDialect->reset();
-            _connectedIp[0] = '\0';
-            _connectedPort = 0;
-        } else {
-            // Cannot abort transfer in progress immediately; will be handled next cycle
-            return true;
-        }
+        _outboundClient.close();
+        _clientDialect->reset();
+        _connectedIp[0] = '\0';
+        _connectedPort = 0;
     }
 
     // Connect outbound socket if not connected
@@ -301,20 +341,33 @@ bool TcpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
         strncpy(_connectedIp, targetIp, sizeof(_connectedIp) - 1);
         _connectedIp[sizeof(_connectedIp) - 1] = '\0';
         _connectedPort = targetPort;
+        _connectStartMs = getNowMs();
 
-        if (_outboundClient.connect(targetIp, targetPort, true)) {
-            if (_outboundClient.isConnected()) {
-                size_t initTxLen = 0;
-                _clientDialect->onConnected(true, _txBuffer, sizeof(_txBuffer), initTxLen);
-                if (initTxLen > 0) {
-                    _outboundClient.send(_txBuffer, initTxLen);
-                }
+        if (!_outboundClient.connect(targetIp, targetPort, true)) {
+            MUON_LOG_STR("[TCPCL] Failed to initiate connect to ");
+            MUON_LOG_STR(targetIp);
+            MUON_LOG_STR(":");
+            MUON_LOG_U32(targetPort);
+            MUON_LOG_LN("");
+            _connectedIp[0] = '\0';
+            _connectedPort = 0;
+            return false;
+        }
+
+        _pendingTxBundleHandle = bundleHandle;
+        if (_outboundClient.isConnected()) {
+            size_t initTxLen = 0;
+            _clientDialect->onConnected(true, _txBuffer, sizeof(_txBuffer), initTxLen);
+            if (initTxLen > 0) {
+                _outboundClient.send(_txBuffer, initTxLen);
             }
         }
     } else if (_clientDialect->isEstablished() && !_clientDialect->isTransferInProgress()) {
-        _activeTxBundleHandle = _pendingTxBundleHandle;
-        _clientDialect->startBundleTransfer(_storage, _pendingTxBundleHandle);
-        _pendingTxBundleHandle = GGG_INVALID_HANDLE;
+        _activeTxBundleHandle = bundleHandle;
+        _clientDialect->startBundleTransfer(_storage, bundleHandle);
+    } else {
+        // Connecting or handshaking in progress
+        _pendingTxBundleHandle = bundleHandle;
     }
 
     return true;
@@ -377,6 +430,17 @@ void TcpConvergenceLayer::serviceInboundConnection() {
 }
 
 void TcpConvergenceLayer::serviceOutboundConnection() {
+    if (!isLinkAvailable()) {
+        if (_outboundClient.isConnected() || _outboundClient.isConnecting()) {
+            _outboundClient.close();
+            _clientDialect->reset();
+            _connectedIp[0] = '\0';
+            _connectedPort = 0;
+        }
+        failAllPendingTx(MUON_TX_FAIL_LINK_DOWN);
+        return;
+    }
+
     if (!_outboundClient.isConnected()) {
         if (_outboundClient.isConnecting()) {
             if (_outboundClient.checkConnected()) {
@@ -385,8 +449,28 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
                 if (initTxLen > 0) {
                     _outboundClient.send(_txBuffer, initTxLen);
                 }
+            } else if (!_outboundClient.isConnecting() || (getNowMs() - _connectStartMs >= CONNECT_TIMEOUT_MS)) {
+                MUON_LOG_LN("[TCPCL] Outbound TCP connect failed or timed out.");
+                _outboundClient.close();
+                _clientDialect->reset();
+                _connectedIp[0] = '\0';
+                _connectedPort = 0;
+                failAllPendingTx(MUON_TX_FAIL_TRANSIENT);
             }
+        } else if (_pendingTxBundleHandle != GGG_INVALID_HANDLE || _activeTxBundleHandle != GGG_INVALID_HANDLE) {
+            failAllPendingTx(MUON_TX_FAIL_TRANSIENT);
         }
+        return;
+    }
+
+    // Detect handshake stall if session never reaches established within CONNECT_TIMEOUT_MS
+    if (!_clientDialect->isEstablished() && (getNowMs() - _connectStartMs >= CONNECT_TIMEOUT_MS)) {
+        MUON_LOG_LN("[TCPCL] Handshake timeout before session established.");
+        _outboundClient.close();
+        _clientDialect->reset();
+        _connectedIp[0] = '\0';
+        _connectedPort = 0;
+        failAllPendingTx(MUON_TX_FAIL_TRANSIENT);
         return;
     }
 
@@ -403,6 +487,7 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
             _clientDialect->reset();
             _connectedIp[0] = '\0';
             _connectedPort = 0;
+            failAllPendingTx(MUON_TX_FAIL_TRANSIENT);
             return;
         }
 
@@ -423,6 +508,7 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
         _clientDialect->reset();
         _connectedIp[0] = '\0';
         _connectedPort = 0;
+        failAllPendingTx(MUON_TX_FAIL_TRANSIENT);
         return;
     }
 
@@ -440,8 +526,14 @@ void TcpConvergenceLayer::serviceOutboundConnection() {
             if (_clientDialect->getNextSegment(_storage, _txBuffer, sizeof(_txBuffer), segLen, isLast)) {
                 if (segLen > 0) {
                     int sent = _outboundClient.send(_txBuffer, segLen);
-                    if (sent != static_cast<int>(segLen)) {
-                        MUON_LOG_LN("[TCPCL] Failed to send segment");
+                    if (sent < 0 || sent != static_cast<int>(segLen)) {
+                        MUON_LOG_LN("[TCPCL] Failed to send segment; aborting transfer and signaling TX_FAILURE.");
+                        _outboundClient.close();
+                        _clientDialect->reset();
+                        _connectedIp[0] = '\0';
+                        _connectedPort = 0;
+                        failAllPendingTx(isLinkAvailable() ? MUON_TX_FAIL_TRANSIENT : MUON_TX_FAIL_LINK_DOWN);
+                        return;
                     }
                 }
 

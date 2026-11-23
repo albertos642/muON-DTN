@@ -110,14 +110,17 @@ void ConvergenceLayerManager::onEvent(const ggg::system::SystemEvent& event) {
             MUON_LOG_LN("");
             bool txOk = transmit(linkId, bundleHandle, qos);
             if (!txOk) {
+                IConvergenceLayer* adapter = getAdapter(linkId);
+                bool linkDown = (!adapter) || (adapter->requiresIpNetwork() && !adapter->isLinkAvailable());
                 MUON_LOG_STR("[CLM] ERROR: Adapter Link ID ");
                 MUON_LOG_U32(linkId);
-                MUON_LOG_LN(" rejected transmit()! Publishing TX_FAILURE.");
+                MUON_LOG_LN(linkDown ? " link unavailable! Publishing TX_FAILURE (LINK_DOWN)." : " rejected transmit()! Publishing TX_FAILURE.");
                 ggg::system::SystemEvent failEv = {};
                 failEv.type = muon::events::MUON_EVT_TX_FAILURE;
                 failEv.source = linkId;
                 failEv.priority = qos;
                 failEv.payload.u32[0] = bundleHandle;
+                failEv.payload.u32[1] = linkDown ? muon::events::MUON_TX_FAIL_LINK_DOWN : muon::events::MUON_TX_FAIL_TRANSIENT;
                 ggg::system::SystemBus::getInstance().publish(failEv);
             }
             return;
@@ -154,14 +157,17 @@ void ConvergenceLayerManager::onEvent(const ggg::system::SystemEvent& event) {
 
                     bool txOk = transmit(targetLinkId, bundleHandle, qos, header.destination.nodeNbr);
                     if (!txOk) {
+                        IConvergenceLayer* adapter = getAdapter(targetLinkId);
+                        bool linkDown = (!adapter) || (adapter->requiresIpNetwork() && !adapter->isLinkAvailable());
                         MUON_LOG_STR("[CLM] ERROR: Adapter Link ID ");
                         MUON_LOG_U32(targetLinkId);
-                        MUON_LOG_LN(" rejected transmit()! Publishing TX_FAILURE.");
+                        MUON_LOG_LN(linkDown ? " IP link down! Publishing TX_FAILURE (LINK_DOWN)." : " rejected transmit()! Publishing TX_FAILURE.");
                         ggg::system::SystemEvent failEv = {};
                         failEv.type = muon::events::MUON_EVT_TX_FAILURE;
                         failEv.source = targetLinkId;
                         failEv.priority = qos;
                         failEv.payload.u32[0] = bundleHandle;
+                        failEv.payload.u32[1] = linkDown ? muon::events::MUON_TX_FAIL_LINK_DOWN : muon::events::MUON_TX_FAIL_TRANSIENT;
                         ggg::system::SystemBus::getInstance().publish(failEv);
                     }
                 } else if (decision == routing::RouteDecision::DELIVER_LOCAL) {

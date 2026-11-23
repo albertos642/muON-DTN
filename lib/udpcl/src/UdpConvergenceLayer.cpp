@@ -8,6 +8,7 @@
  */
 
 #include <muon/udpcl/UdpConvergenceLayer.h>
+#include <muon/wifi/WifiManager.h>
 #include <muon/common/Logger.h>
 
 namespace muon {
@@ -29,11 +30,23 @@ UdpConvergenceLayer::UdpConvergenceLayer(uint8_t linkId,
       _keepaliveIntervalMs(CONFIG_MUON_UDPCL_KEEPALIVE_INTERVAL_SEC * 1000UL),
       _lastTxTimeMs(0),
       _timeProvider(nullptr),
-      _internalTickMs(0)
+      _internalTickMs(0),
+      _linkAvailable(true)
 {
     _remoteIp[0] = '\0';
     clearPeers();
     initFromKconfig();
+}
+
+bool UdpConvergenceLayer::isLinkAvailable() const {
+    if (!_linkAvailable) {
+        return false;
+    }
+#if defined(CONFIG_MUON_WIFI_ENABLED) && defined(ESP_PLATFORM)
+    return muon::wifi::WifiManager::isConnected();
+#else
+    return true;
+#endif
 }
 
 uint32_t UdpConvergenceLayer::getNowMs() {
@@ -202,12 +215,11 @@ void UdpConvergenceLayer::setDialect(IUdpDialect* dialect) {
 bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     (void)qos;
     (void)destNode;
+    if (!isLinkAvailable()) {
+        MUON_LOG_LN("[UDPCL] IP link unavailable; deferring TX to BPA Store-And-Forward.");
+        return false;
+    }
     if (!_socket || !_socket->isOpen() || bundleHandle == GGG_INVALID_HANDLE || !_storage) {
-        ggg::system::SystemEvent failEvt = {};
-        failEvt.type = MUON_EVT_TX_FAILURE;
-        failEvt.source = _linkId;
-        failEvt.payload.u32[0] = bundleHandle;
-        ggg::system::SystemBus::getInstance().publish(failEvt);
         return false;
     }
 
@@ -238,33 +250,18 @@ bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
 #endif
 
     if (targetIp[0] == '\0') {
-        ggg::system::SystemEvent failEvt = {};
-        failEvt.type = MUON_EVT_TX_FAILURE;
-        failEvt.source = _linkId;
-        failEvt.payload.u32[0] = bundleHandle;
-        ggg::system::SystemBus::getInstance().publish(failEvt);
         return false;
     }
 
     int datagramLen = targetDialect->formatBundle(_storage, bundleHandle, _txBuffer, sizeof(_txBuffer));
     if (datagramLen <= 0) {
         MUON_LOG_LN("[UDPCL] formatBundle failed");
-        ggg::system::SystemEvent failEvt = {};
-        failEvt.type = MUON_EVT_TX_FAILURE;
-        failEvt.source = _linkId;
-        failEvt.payload.u32[0] = bundleHandle;
-        ggg::system::SystemBus::getInstance().publish(failEvt);
         return false;
     }
 
     int sent = _socket->sendTo(_txBuffer, static_cast<size_t>(datagramLen), targetIp, targetPort);
     if (sent != datagramLen) {
         MUON_LOG_LN("[UDPCL] sendTo failed");
-        ggg::system::SystemEvent failEvt = {};
-        failEvt.type = MUON_EVT_TX_FAILURE;
-        failEvt.source = _linkId;
-        failEvt.payload.u32[0] = bundleHandle;
-        ggg::system::SystemBus::getInstance().publish(failEvt);
         return false;
     }
 

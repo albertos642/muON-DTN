@@ -69,6 +69,7 @@ class TcpConvergenceLayer : public clm::IConvergenceLayer {
 public:
     static constexpr size_t IO_BUFFER_SIZE = 2048;
     static constexpr size_t MAX_PEERS = 8;
+    static constexpr uint32_t CONNECT_TIMEOUT_MS = 5000;
 
 private:
     uint8_t _linkId;
@@ -103,10 +104,14 @@ private:
 
     TcpTimeProviderFn _timeProvider;
     uint32_t _internalTickMs;
+    uint32_t _connectStartMs;
+    bool _linkAvailable;
     ggg::hal::StorageHandle_t _pendingTxBundleHandle;
     ggg::hal::StorageHandle_t _activeTxBundleHandle;
 
     uint32_t getNowMs();
+    void publishTxFailure(ggg::hal::StorageHandle_t bundleHandle, uint32_t reason);
+    void failAllPendingTx(uint32_t reason);
     void serviceInboundConnection();
     void serviceOutboundConnection();
 
@@ -139,10 +144,13 @@ public:
     const TcpPeerEntry* getPeerByIndex(size_t idx) const;
 
     void setTimeProvider(TcpTimeProviderFn fn) { _timeProvider = fn; }
+    void setLinkAvailable(bool available) { _linkAvailable = available; }
 
     ITcpDialect* getClientDialect() { return _clientDialect; }
     ITcpDialect* getServerDialect() { return _serverDialect; }
 
+    bool requiresIpNetwork() const override { return true; }
+    bool isLinkAvailable() const override;
     bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 };

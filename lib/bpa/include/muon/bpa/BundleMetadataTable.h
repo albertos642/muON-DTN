@@ -61,6 +61,11 @@ public:
     // Purges expired bundles whose expirationTime <= currentDtnTime
     size_t purgeExpired(uint32_t currentDtnTime, ggg::hal::IStorage* storage = nullptr);
 
+    // Zero-Malloc slot inspection for scheduler iteration
+    bool isSlotOccupied(size_t idx) const { return (idx < MAX_ENTRIES) && _occupied[idx]; }
+    BundleMetadata* getEntryAt(size_t idx) { return isSlotOccupied(idx) ? &_entries[idx] : nullptr; }
+    const BundleMetadata* getEntryAt(size_t idx) const { return isSlotOccupied(idx) ? &_entries[idx] : nullptr; }
+
     size_t count() const { return _count; }
     size_t capacity() const { return MAX_ENTRIES; }
     bool isFull() const { return _count >= MAX_ENTRIES; }

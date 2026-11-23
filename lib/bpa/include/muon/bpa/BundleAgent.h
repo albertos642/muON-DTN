@@ -36,8 +36,41 @@
 #define CONFIG_MUON_BPA_MAX_RETRIES 3
 #endif
 
+#ifndef CONFIG_MUON_BPA_RETRY_BASE_SEC
+#define CONFIG_MUON_BPA_RETRY_BASE_SEC 5
+#endif
+
+#ifndef CONFIG_MUON_BPA_RETRY_MAX_SEC
+#define CONFIG_MUON_BPA_RETRY_MAX_SEC 120
+#endif
+
+#ifndef CONFIG_MUON_BPA_RETRY_RANDOM_MIN_SEC
+#define CONFIG_MUON_BPA_RETRY_RANDOM_MIN_SEC 5
+#endif
+
+#ifndef CONFIG_MUON_BPA_RETRY_RANDOM_MAX_SEC
+#define CONFIG_MUON_BPA_RETRY_RANDOM_MAX_SEC 30
+#endif
+
 namespace muon {
 namespace bpa {
+
+enum class RetryBackoffPolicy : uint8_t {
+    EXPONENTIAL = 0,
+    FIXED_RANDOM = 1,
+    FIXED_INTERVAL = 2
+};
+
+struct RetryConfig {
+    RetryBackoffPolicy policy;
+    bool unlimitedRetries;
+    uint8_t maxRetries;
+    uint32_t baseSec;
+    uint32_t maxSec;
+    uint32_t randomMinSec;
+    uint32_t randomMaxSec;
+    bool eventDrivenIpGating;
+};
 
 /**
  * @brief Central DTN Bundle Protocol Agent (BPA) for muON.
@@ -53,11 +86,15 @@ private:
     IpnEndpointId _localEid;
     uint64_t _currentSequenceNumber;
     BundleMetadataTable _metaTable;
+    RetryConfig _retryConfig;
+    uint32_t _prngState;
 
     // Event handlers
     void handleRxReady(ggg::hal::StorageHandle_t bundleHandle);
     void handleTxSuccess(ggg::hal::StorageHandle_t sessionHandle);
-    void handleTxFailure(ggg::hal::StorageHandle_t sessionHandle);
+    void handleTxFailure(ggg::hal::StorageHandle_t sessionHandle, uint8_t linkId, uint32_t failReason);
+    void handleNetUp();
+    uint32_t nextRandomU32();
 
 public:
     BundleAgent(ggg::hal::IStorage* storage,
@@ -115,6 +152,10 @@ public:
     const IpnEndpointId& getLocalEid() const { return _localEid; }
     BundleMetadataTable& getMetadataTable() { return _metaTable; }
     const BundleMetadataTable& getMetadataTable() const { return _metaTable; }
+
+    void setRetryConfig(const RetryConfig& cfg) { _retryConfig = cfg; }
+    const RetryConfig& getRetryConfig() const { return _retryConfig; }
+    uint32_t computeBackoffSec(uint8_t retryCount);
 };
 
 } // namespace bpa

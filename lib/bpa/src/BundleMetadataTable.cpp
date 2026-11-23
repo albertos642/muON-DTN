@@ -111,8 +111,18 @@ bool BundleMetadataTable::getOldest(uint8_t minPriority, BundleMetadata& outMeta
 
 size_t BundleMetadataTable::purgeExpired(uint32_t currentDtnTime, ggg::hal::IStorage* storage) {
     size_t purged = 0;
+    const bool currentIsEpoch = (currentDtnTime >= 1000000UL);
     for (size_t i = 0; i < MAX_ENTRIES; ++i) {
-        if (_occupied[i] && _entries[i].expirationTime > 0 && _entries[i].expirationTime <= currentDtnTime) {
+        if (!_occupied[i] || _entries[i].expirationTime == 0) {
+            continue;
+        }
+        const bool entryIsEpoch = (_entries[i].expirationTime >= 1000000UL);
+        // Protect un-calibrated boot-uptime bundles when SNTP advances clock to DTN epoch
+        if (currentIsEpoch && !entryIsEpoch) {
+            _entries[i].expirationTime = currentDtnTime + 3600UL;
+            continue;
+        }
+        if (entryIsEpoch == currentIsEpoch && _entries[i].expirationTime <= currentDtnTime) {
             if (storage != nullptr) {
                 storage->deleteRecord(_entries[i].storageHandle);
             }

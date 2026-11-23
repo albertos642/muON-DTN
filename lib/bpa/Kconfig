@@ -20,12 +20,84 @@ config MUON_BPA_MAX_BUNDLE_METADATA
     help
       Fixed-size static table capacity for tracking active bundles in custody.
 
-config MUON_BPA_MAX_RETRIES
-    int "Maximum convergence layer transmission retries"
-    default 3
-    range 1 10
-    help
-      Maximum transmission failures before dropping an unacknowledged bundle.
+menu "BPA Retry Policy"
+
+    choice
+        prompt "Retry Backoff Timing Strategy"
+        default MUON_BPA_RETRY_POLICY_EXPONENTIAL
+        help
+          Selects the algorithm used to schedule retransmission delays after transient TX failures.
+
+        config MUON_BPA_RETRY_POLICY_EXPONENTIAL
+            bool "Exponential Backoff (base * 2^(attempt-1), capped at max)"
+            help
+              Doubles delay on each consecutive failure up to MUON_BPA_RETRY_MAX_SEC.
+
+        config MUON_BPA_RETRY_POLICY_FIXED_RANDOM
+            bool "Randomized Delay within Fixed Range [min, max]"
+            help
+              Selects a uniformly random delay between MUON_BPA_RETRY_RANDOM_MIN_SEC and MUON_BPA_RETRY_RANDOM_MAX_SEC.
+
+        config MUON_BPA_RETRY_POLICY_FIXED_INTERVAL
+            bool "Constant Fixed Retry Interval"
+            help
+              Retries at a constant fixed interval of MUON_BPA_RETRY_BASE_SEC seconds.
+    endchoice
+
+    choice
+        prompt "Retry Attempt Limit Mode"
+        default MUON_BPA_RETRY_LIMIT_UNLIMITED if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default MUON_BPA_RETRY_LIMIT_FINITE
+        help
+          Determines whether bundles are dropped after a fixed number of failures or held until BPv7 lifetime expires.
+
+        config MUON_BPA_RETRY_LIMIT_FINITE
+            bool "Finite Maximum Retry Attempts"
+
+        config MUON_BPA_RETRY_LIMIT_UNLIMITED
+            bool "Unlimited Retries (Store-And-Forward until BPv7 TTL Expiration)"
+    endchoice
+
+    config MUON_BPA_MAX_RETRIES
+        int "Maximum convergence layer transmission retries"
+        default 3
+        range 1 100
+        help
+          Maximum transmission failures before dropping an unacknowledged bundle when Finite limit mode is active.
+
+    config MUON_BPA_RETRY_BASE_SEC
+        int "Base / Fixed Retry Delay (seconds)"
+        default 5
+        range 1 300
+        help
+          Initial backoff delay for Exponential policy, or constant delay for Fixed Interval policy.
+
+    config MUON_BPA_RETRY_MAX_SEC
+        int "Maximum Exponential Backoff Cap (seconds)"
+        default 120
+        range 5 3600
+        help
+          Upper bound for exponential backoff delay calculation.
+
+    config MUON_BPA_RETRY_RANDOM_MIN_SEC
+        int "Fixed-Random Policy Minimum Delay (seconds)"
+        default 5
+        range 1 300
+
+    config MUON_BPA_RETRY_RANDOM_MAX_SEC
+        int "Fixed-Random Policy Maximum Delay (seconds)"
+        default 30
+        range 1 600
+
+    config MUON_BPA_EVENT_DRIVEN_RETRY
+        bool "Event-Driven IP Link Gating (Suspend retries while IP link is down)"
+        default y
+        help
+          When an IP-dependent CLA fails due to Wi-Fi/network outage (MUON_TX_FAIL_LINK_DOWN),
+          the BPA suspends polling retries without consuming the retry counter and immediately
+          re-dispatches held bundles upon MUON_EVT_NET_UP.
+
+endmenu
 
 config MUON_BPA_LOCAL_NODE_ID
     int "Default local node number (IPN schema)"

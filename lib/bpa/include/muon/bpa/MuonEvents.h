@@ -56,6 +56,18 @@ constexpr ggg::system::EventId_t MUON_EVT_HOST_STATE       = 0x1009;
 // payload.ptr = pointer to AppDataSubmission
 constexpr ggg::system::EventId_t MUON_EVT_APP_DATA_SUBMIT  = 0x100A;
 
+// IP Network interface came up and obtained an IPv4 address.
+// payload.u32[0] = raw IPv4 address, payload.u32[1] = active AP index
+constexpr ggg::system::EventId_t MUON_EVT_NET_UP           = 0x100B;
+
+// IP Network interface went down / disconnected.
+// payload.u32[0] = disconnect reason code, payload.u32[1] = active AP index
+constexpr ggg::system::EventId_t MUON_EVT_NET_DOWN         = 0x100C;
+
+// Reason codes carried in MUON_EVT_TX_FAILURE payload.u32[1]
+constexpr uint32_t MUON_TX_FAIL_TRANSIENT                  = 0;
+constexpr uint32_t MUON_TX_FAIL_LINK_DOWN                  = 1;
+
 struct AppDataSubmission {
     const uint8_t* payloadData;
     size_t payloadLength;
