@@ -33,15 +33,35 @@ jobs:
           docker build -f muON-DTN/Dockerfile.native -t localhost:5000/muon-native:latest .
 
       - name: Push Image to Cluster Registry
+        env:
+          KUBECONFIG_DATA: ${{ secrets.KUBECONFIG }}
         run: |
-          if curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then
+          if curl -fsS --connect-timeout 2 http://localhost:5000/v2/ >/dev/null 2>&1; then
             docker push localhost:5000/muon-native:latest
           else
             CRANE_VER="$(curl -fsSL https://api.github.com/repos/google/go-containerregistry/releases/latest | grep -oE '"tag_name":\s*"v[^"]+"' | cut -d'"' -f4)"
             [ -n "${CRANE_VER}" ] || CRANE_VER="v0.20.2"
             curl -fsSL "https://github.com/google/go-containerregistry/releases/download/${CRANE_VER}/go-containerregistry_Linux_x86_64.tar.gz" | tar -xz -C /usr/local/bin crane
+            K8S_CFG="${KUBECONFIG_DATA}"
+            if [ -n "${K8S_CFG}" ] && ! printf '%s' "${K8S_CFG}" | head -n 1 | grep -q 'apiVersion:'; then
+              K8S_CFG="$(printf '%s' "${K8S_CFG}" | tr -d '\r\n' | base64 -d 2>/dev/null || true)"
+            fi
+            K8S_HOST="$(printf '%s\n' "${K8S_CFG}" | sed -nE 's|.*server:[[:space:]]*https?://([^:/[:space:]]+).*|\1|p' | head -n 1)"
+            REG_TARGET=""
+            for cand in 10.0.0.20:5000 "${K8S_HOST}:5000" 100.64.0.2:5000; do
+              [ "${cand}" = ":5000" ] && continue
+              if curl -fsS --connect-timeout 3 "http://${cand}/v2/" >/dev/null 2>&1; then
+                REG_TARGET="${cand}"
+                break
+              fi
+            done
+            if [ -z "${REG_TARGET}" ]; then
+              echo "ERROR: Cluster registry unreachable on localhost:5000, 10.0.0.20:5000, ${K8S_HOST}:5000, and 100.64.0.2:5000"
+              exit 1
+            fi
+            echo "[+] Pushing to cluster registry ${REG_TARGET}..."
             docker save localhost:5000/muon-native:latest -o image.tar
-            crane push --insecure image.tar 10.0.0.20:5000/muon-native:latest
+            crane push --insecure image.tar "${REG_TARGET}/muon-native:latest"
             rm -f image.tar
           fi
 
