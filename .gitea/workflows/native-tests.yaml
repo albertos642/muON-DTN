@@ -10,16 +10,31 @@ jobs:
   test-native:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository with submodules
+      - name: Checkout muON-DTN
         uses: actions/checkout@v4
         with:
+          path: muON-DTN
           submodules: recursive
+
+      - name: Checkout GGG framework dependency (Gitea)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: FyreDraygg/ggg
+          ref: dev
+          path: ggg
+
+      - name: Ensure GGG framework dependency
+        run: |
+          if [ ! -f ggg/include/ggg/hal/IStorage.h ]; then
+            rm -rf ggg
+            git clone --depth 1 --branch dev https://github.com/albertos642/ggg.git ggg
+          fi
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
       - name: Install PlatformIO Core
         run: |
@@ -27,4 +42,4 @@ jobs:
 
       - name: Execute muON Native Test Suite
         run: |
-          pio test -e native
+          cd muON-DTN && pio test -e native

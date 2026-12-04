@@ -34,10 +34,41 @@ jobs:
 
       - name: Push Image to Cluster Registry
         run: |
-          docker push localhost:5000/muon-native:latest
+          if curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then
+            docker push localhost:5000/muon-native:latest
+          else
+            CRANE_VER="$(curl -fsSL https://api.github.com/repos/google/go-containerregistry/releases/latest | grep -oE '"tag_name":\s*"v[^"]+"' | cut -d'"' -f4)"
+            [ -n "${CRANE_VER}" ] || CRANE_VER="v0.20.2"
+            curl -fsSL "https://github.com/google/go-containerregistry/releases/download/${CRANE_VER}/go-containerregistry_Linux_x86_64.tar.gz" | tar -xz -C /usr/local/bin crane
+            docker save localhost:5000/muon-native:latest -o image.tar
+            crane push --insecure image.tar 10.0.0.20:5000/muon-native:latest
+            rm -f image.tar
+          fi
 
       - name: Trigger Kubernetes Rollout Restart
+        env:
+          KUBECONFIG_DATA: ${{ secrets.KUBECONFIG }}
         run: |
-          if command -v kubectl >/dev/null 2>&1; then
-            kubectl rollout restart deployment/muon-native-service -n dtn-services || true
+          if ! command -v kubectl >/dev/null 2>&1; then
+            KVER="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+            curl -fsSL "https://dl.k8s.io/release/${KVER}/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl
+            chmod +x /usr/local/bin/kubectl
           fi
+          mkdir -p ~/.kube
+          if [ -n "${KUBECONFIG_DATA}" ]; then
+            if printf '%s' "${KUBECONFIG_DATA}" | head -n 1 | grep -q 'apiVersion:'; then
+              printf '%s\n' "${KUBECONFIG_DATA}" > ~/.kube/config
+            else
+              printf '%s' "${KUBECONFIG_DATA}" | tr -d '\r\n' | base64 -d > ~/.kube/config
+            fi
+            chmod 600 ~/.kube/config
+          elif [ -r /etc/rancher/k3s/k3s.yaml ]; then
+            cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
+            chmod 600 ~/.kube/config
+          else
+            echo "ERROR: Neither secrets.KUBECONFIG nor /etc/rancher/k3s/k3s.yaml is available."
+            echo "Add an Actions secret named KUBECONFIG (server: https://10.0.0.20:6443) in Gitea."
+            exit 1
+          fi
+          kubectl rollout restart deployment/muon-native-service -n dtn-services
+          kubectl rollout status deployment/muon-native-service -n dtn-services --timeout=120s
