@@ -311,6 +311,7 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
     _txQos = qos;
     _txSessionId = (_sessionSeq++) & LORA_SESSION_MASK;
     _txDestNode = destNode;
+    _txSegmentStartTimeMs = getNowMs();
     _txState = TxState::SENDING_SEGMENT;
 
     MUON_LOG_STR("[LoRaCL] Packet segmented: ");
@@ -394,8 +395,8 @@ void LoRaConvergenceLayer::sendControlFrameNow(uint8_t type, uint8_t sc, uint8_t
         _ctrlBuffer[3] = reasonCode;
         frameLen = 4;
     }
-    _sendingControlFrame = true;
     _controlFrameStartTimeMs = getNowMs();
+    _sendingControlFrame = true;
     if (_dutyCycleEnabled && _modem != nullptr) {
         _tokenBucket.consume(_modem->getTimeOnAirMs(frameLen));
     }
@@ -733,12 +734,13 @@ void LoRaConvergenceLayer::tick() {
                 MUON_LOG_U32(_pendingAckSession);
                 MUON_LOG_LN("...");
                 sendControlFrameNow(LORA_TYPE_ACK, 0, _pendingAckSession);
+                now = getNowMs();
             }
         }
     }
 
     if (_txState == TxState::WAIT_ACK) {
-        if (now - _txAckStartTimeMs >= _ackTimeoutMs) {
+        if (now >= _txAckStartTimeMs && (now - _txAckStartTimeMs >= _ackTimeoutMs)) {
             MUON_LOG_STR("[LoRaCL] ACK timeout (");
             MUON_LOG_U32(_ackTimeoutMs);
             MUON_LOG_STR(" ms) expired for Session ");
@@ -762,7 +764,7 @@ void LoRaConvergenceLayer::tick() {
         }
     } else if (_txState == TxState::SENDING_SEGMENT) {
         // Watchdog against hardware TX lockup (5000 ms per segment)
-        if (_txSegmentStartTimeMs > 0 && (now - _txSegmentStartTimeMs >= 5000)) {
+        if (_txSegmentStartTimeMs > 0 && now >= _txSegmentStartTimeMs && (now - _txSegmentStartTimeMs >= 5000)) {
             MUON_LOG_LN("[LoRaCL] WARNING: Segment TX watchdog timeout (5000 ms)! Aborting TX.");
             _txState = TxState::IDLE;
             if (_isReconfigured) {
@@ -783,7 +785,7 @@ void LoRaConvergenceLayer::tick() {
 
     if (_sendingControlFrame) {
         // Watchdog against control frame (ACK/NACK) TX lockup (2000 ms)
-        if (_controlFrameStartTimeMs > 0 && (now - _controlFrameStartTimeMs >= 2000)) {
+        if (_controlFrameStartTimeMs > 0 && now >= _controlFrameStartTimeMs && (now - _controlFrameStartTimeMs >= 2000)) {
             MUON_LOG_LN("[LoRaCL] WARNING: Control frame TX watchdog timeout (2000 ms)! Forcing receive mode.");
             _sendingControlFrame = false;
             _modem->forceStandby();
@@ -808,7 +810,7 @@ void LoRaConvergenceLayer::tick() {
     }
 
     if (_rxState == RxState::RECEIVING) {
-        if (now - _rxStartTimeMs >= _reassemblyTimeoutMs) {
+        if (now >= _rxStartTimeMs && (now - _rxStartTimeMs >= _reassemblyTimeoutMs)) {
             MUON_LOG_STR("[LoRaCL] RX reassembly timeout (");
             MUON_LOG_U32(_reassemblyTimeoutMs);
             MUON_LOG_LN(" ms)! Rolling back bundle.");
