@@ -213,6 +213,11 @@ bool ActuatorHubPlugin::processCommandPayload(const char* payload, size_t len) {
         ev.payload.u32[1] = static_cast<uint32_t>(act);
         ggg::system::SystemBus::getInstance().publish(ev);
         _gpioCount++;
+        MUON_LOG_STR("[ActuatorHub] LED CH=");
+        MUON_LOG_U32(static_cast<uint32_t>(ch));
+        MUON_LOG_STR(" ACT=");
+        MUON_LOG_U32(static_cast<uint32_t>(act));
+        MUON_LOG_LN("");
         return true;
     }
 
@@ -243,6 +248,13 @@ bool ActuatorHubPlugin::processCommandPayload(const char* payload, size_t len) {
         ev.payload.bytes[3] = static_cast<uint8_t>(m);
         ggg::system::SystemBus::getInstance().publish(ev);
         _rgbCount++;
+        MUON_LOG_STR("[ActuatorHub] WS2812B RGB=(");
+        MUON_LOG_U32(static_cast<uint32_t>(r));
+        MUON_LOG_STR(",");
+        MUON_LOG_U32(static_cast<uint32_t>(g));
+        MUON_LOG_STR(",");
+        MUON_LOG_U32(static_cast<uint32_t>(b));
+        MUON_LOG_LN(")");
         return true;
     }
 
@@ -263,6 +275,9 @@ bool ActuatorHubPlugin::processCommandPayload(const char* payload, size_t len) {
         ev.payload.u32[1] = static_cast<uint32_t>(angle);
         ggg::system::SystemBus::getInstance().publish(ev);
         _servoCount++;
+        MUON_LOG_STR("[ActuatorHub] Servo Angle=");
+        MUON_LOG_U32(static_cast<uint32_t>(angle));
+        MUON_LOG_LN(" deg");
         return true;
     }
 

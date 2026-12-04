@@ -589,9 +589,13 @@ void setup() {
     digitalWrite(CONFIG_GGG_SPIFLASH_CS_PIN, HIGH);
 #endif
 
-    // 1. Initialise SPI Mutex, SystemBus and Storage
+    // 1. Initialise SPI Mutex, SystemBus, Core Routing/BPA/CLM, and Storage
     gggSpiInit();
     ggg::system::SystemBus::getInstance().init();
+    g_router.setLocalEndpoint(muon::bpa::IpnEndpointId{CONFIG_MUON_LOCAL_NODE_ID, 1});
+    g_bundleAgent.init(g_router.getLocalEndpoint());
+    g_clm.setMetadataTable(&g_bundleAgent.getMetadataTable());
+    g_clm.init();
     if (g_storage.begin()) {
         MUON_LOGLN(F("[Storage] Storage backend initialized successfully."));
 #if defined(CONFIG_MUON_STORAGE_BACKEND_SPI_FLASH)
@@ -747,15 +751,12 @@ void setup() {
     }
 #endif
 
-    // 2. Initialise Network Routing and BPA
-    g_router.setLocalEndpoint(muon::bpa::IpnEndpointId{CONFIG_MUON_LOCAL_NODE_ID, 1});
+    // 2. Initialise Network Routing Routes
     size_t routesLoaded = g_router.initFromKconfig();
     (void)routesLoaded;
     MUON_LOG(F("[Routing] Static Routing Engine initialized (routes loaded: "));
     MUON_LOG(routesLoaded);
     MUON_LOGLN(F(")"));
-
-    g_bundleAgent.init(g_router.getLocalEndpoint());
 
     // 3. Register Convergence Layers
 #if defined(CONFIG_MUON_LORA_CL_ENABLED)
@@ -777,14 +778,12 @@ void setup() {
     });
 #endif
 #endif
-    g_clm.setMetadataTable(&g_bundleAgent.getMetadataTable());
 #if defined(CONFIG_MUON_LORA_CL_ENABLED)
     g_clm.registerAdapter(&g_loraCl);
 #endif
 #if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
     g_clm.registerAdapter(&g_uartCl);
 #endif
-    g_clm.init();
 
 #if defined(CONFIG_MUON_LORA_CL_ENABLED)
     // 4. Initialise Hardware Modem

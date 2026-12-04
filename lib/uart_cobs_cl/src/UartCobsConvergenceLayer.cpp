@@ -155,6 +155,9 @@ void UartCobsConvergenceLayer::feedWireByte(uint8_t wireByte) {
                                        ((uint32_t)_syncBuffer[1] << 16) |
                                        ((uint32_t)_syncBuffer[2] << 8) |
                                        (uint32_t)_syncBuffer[3];
+                    MUON_LOG_STR("[UARTCL] SYNC response received (DTN=");
+                    MUON_LOG_U32(dtnTime);
+                    MUON_LOG_LN(")");
                     if (_timeSyncCallback != nullptr) {
                         _timeSyncCallback(dtnTime);
                     }

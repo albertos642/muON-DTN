@@ -21,10 +21,9 @@
 
 #include <ggg/system/SystemBus.h>
 #include <ggg/core/PluginRegistry.h>
+#include <ggg/hal/RamStorage.h>
 #if defined(CONFIG_MUON_STORAGE_BACKEND_SD_SPI)
 #include <ggg/plugins/SdStorage.h>
-#else
-#include <ggg/hal/RamStorage.h>
 #endif
 
 #include <muon/bpa/BundleAgent.h>
@@ -123,16 +122,33 @@ public:
 };
 
 static EspTimeProvider s_timeProvider;
+static ggg::hal::RamStorage s_ramStorage;
 #if defined(CONFIG_MUON_STORAGE_BACKEND_SD_SPI)
+class FallbackStorageProxy : public ggg::hal::IStorage {
+private:
+    ggg::hal::IStorage* _target;
+public:
+    explicit FallbackStorageProxy(ggg::hal::IStorage* initial) : _target(initial) {}
+    void setTarget(ggg::hal::IStorage* t) { _target = t; }
+    ggg::hal::StorageHandle_t beginWrite() override { return _target->beginWrite(); }
+    size_t writeData(ggg::hal::StorageHandle_t h, const uint8_t* d, size_t len) override { return _target->writeData(h, d, len); }
+    size_t writeDataAt(ggg::hal::StorageHandle_t h, size_t off, const uint8_t* d, size_t len) override { return _target->writeDataAt(h, off, d, len); }
+    bool commitWrite(ggg::hal::StorageHandle_t h) override { return _target->commitWrite(h); }
+    void abortWrite(ggg::hal::StorageHandle_t h) override { _target->abortWrite(h); }
+    size_t readData(ggg::hal::StorageHandle_t h, size_t off, uint8_t* dst, size_t len) override { return _target->readData(h, off, dst, len); }
+    size_t getSize(ggg::hal::StorageHandle_t h) override { return _target->getSize(h); }
+    bool deleteRecord(ggg::hal::StorageHandle_t h) override { return _target->deleteRecord(h); }
+    size_t getCommittedCount() const override { return _target->getCommittedCount(); }
+};
 static ggg::plugins::FreeRtosSpiBusLock s_spiDisplaySdLock;
 static ggg::plugins::SdStorage s_sdStorage(
     nullptr,
     &s_spiDisplaySdLock,
     CONFIG_GGG_SD_MOUNT_POINT
 );
-static ggg::hal::IStorage* s_activeStorage = &s_sdStorage;
+static FallbackStorageProxy s_storageProxy(&s_sdStorage);
+static ggg::hal::IStorage* s_activeStorage = &s_storageProxy;
 #else
-static ggg::hal::RamStorage s_ramStorage;
 static ggg::hal::IStorage* s_activeStorage = &s_ramStorage;
 #endif
 static muon::routing::StaticRoutingEngine s_staticRoutingEngine;
@@ -470,7 +486,9 @@ extern "C" void app_main(void) {
 #if defined(CONFIG_MUON_STORAGE_BACKEND_SD_SPI)
     s_spiDisplaySdLock.init();
     if (!s_sdStorage.begin()) {
-        ESP_LOGE(TAG, "Failed to initialize microSD FATFS Storage!");
+        ESP_LOGW(TAG, "microSD mount failed; activating PSRAM RamStorage fallback!");
+        s_ramStorage.begin();
+        s_storageProxy.setTarget(&s_ramStorage);
     } else {
         ESP_LOGI(TAG, "microSD FATFS Storage mounted at %s.", CONFIG_GGG_SD_MOUNT_POINT);
     }
