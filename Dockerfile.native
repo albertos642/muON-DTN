@@ -1,0 +1,30 @@
+FROM debian:bookworm-slim AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    g++ cmake make ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY ggg ./ggg
+COPY muON-DTN ./muON-DTN
+
+RUN cp muON-DTN/CMakeLists.linux.txt muON-DTN/CMakeLists.txt && \
+    cmake -S muON-DTN -B /tmp/build -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /tmp/build -j"$(nproc)" --target muon-native-daemon
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libstdc++6 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /tmp/build/muon-native-daemon /usr/local/bin/muon-native-daemon
+
+ENV MUON_NODE_ID=268500007 \
+    MUON_UDP_PORT=4556 \
+    MUON_TCP_PORT=4556 \
+    MUON_IPC_PORT=8095
+
+EXPOSE 4556/udp 4556/tcp 8095/tcp
+
+ENTRYPOINT ["/usr/local/bin/muon-native-daemon"]

@@ -1,0 +1,7 @@
+{
+    "name": "muon_plugin_actuator_hub",
+    "version": "1.0.0",
+    "description": "DTN Service 2 Actuator Command Hub translating JSON bundles into GGG SystemEvents",
+    "frameworks": "*",
+    "platforms": "*"
+}

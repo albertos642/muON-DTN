@@ -1,0 +1,44 @@
+# @file Kconfig
+# @brief Configuration menu for muON SG1 <-> TERM UART NDJSON Bridge Plugin.
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_PLUGIN_TERM_BRIDGE
+    bool "TERM Bridge Plugin (SG1 <-> Minitel ESP32-S3 NDJSON UART Controller)"
+    default n
+    help
+      Bridges SG1 BPA, Service 11/12 bundles, and local telemetry with the dedicated
+      Minitel TERM controller over a line-buffered NDJSON UART interface.
+
+if MUON_PLUGIN_TERM_BRIDGE
+
+    config MUON_TERM_BRIDGE_UART_PORT
+        int "Hardware UART Port Number"
+        default 1
+        range 0 2
+
+    config MUON_TERM_BRIDGE_UART_BAUD
+        int "UART Baud Rate (bps)"
+        default 115200
+
+    config MUON_TERM_BRIDGE_PIN_TX
+        int "UART TX GPIO Pin (SG1 -> TERM RX)"
+        default 17
+
+    config MUON_TERM_BRIDGE_PIN_RX
+        int "UART RX GPIO Pin (TERM TX -> SG1 RX)"
+        default 18
+
+    config MUON_TERM_BRIDGE_MSG_SERVICE_ID
+        int "Inbound Text Message Bundle Service ID"
+        default 11
+        range 1 255
+
+    config MUON_TERM_BRIDGE_TEL_SERVICE_ID
+        int "Inbound Remote Telemetry Bundle Service ID"
+        default 12
+        range 1 255
+
+endif

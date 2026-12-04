@@ -17,10 +17,20 @@
 #include <muon/plugins/LedActuatorPlugin.h>
 #include <muon/plugins/MuonDebugPlugin.h>
 #include <muon/plugins/DtnPortalDiscoveryPlugin.h>
+#include <muon/plugins/ActuatorHubPlugin.h>
+#include <muon/plugins/GatewayTelemetryPlugin.h>
+#include <muon/plugins/TermBridgePlugin.h>
 #include <muon/wifi/WifiManager.h>
 #include <ggg/plugins/SerialConsolePlugin.h>
 #include <ggg/plugins/GGGDebugPlugin.h>
 #include <ggg/plugins/StatusLedPlugin.h>
+#include <ggg/plugins/GpioLedPlugin.h>
+#include <ggg/plugins/Ws2812LedPlugin.h>
+#include <ggg/plugins/ServoMg90sPlugin.h>
+#include <ggg/plugins/SdStorage.h>
+#include <muon/lora/LoRaConvergenceLayer.h>
+#include <muon/lora/MockLoRaModem.h>
+#include <ggg/hal/IStream.h>
 
 #include <muon/bpa/BundleAgent.h>
 #include <muon/bpa/StorageStream.h>
@@ -1085,6 +1095,384 @@ void test_dtn_portal_discovery_non_tailnet_fallback() {
 }
 
 // ============================================================================
+// 8. IPNSIG Demo Phase 3 Plugin Tests
+// ============================================================================
+
+static ggg::hal::StorageHandle_t storeTestCborBundle(ggg::hal::IStorage& storage,
+                                                     uint32_t srcNode, uint32_t srcSvc,
+                                                     uint32_t dstNode, uint32_t dstSvc,
+                                                     const char* payload)
+{
+    BundleHeader hdr;
+    hdr.version = 7;
+    hdr.controlFlags = 0;
+    hdr.crcType = 0;
+    hdr.source = { srcNode, srcSvc };
+    hdr.reportTo = { srcNode, srcSvc };
+    hdr.destination = { dstNode, dstSvc };
+    hdr.creationTimestamp = 1750000000UL;
+    hdr.sequenceNumber = 1;
+    hdr.lifetime = 3600;
+    muon::bpa::StorageOutputStream out(storage, 256);
+    if (!CBORSerializer::serializeBundle(hdr, reinterpret_cast<const uint8_t*>(payload), strlen(payload), out)) {
+        out.abort();
+        return GGG_INVALID_HANDLE;
+    }
+    return out.commit();
+}
+
+void test_ssd1331_spi_renderer_and_json_oled_message() {
+    MockSimpleTime timeProvider(1750000500UL, true);
+    RamStorage storage;
+    ggg::plugins::MockSpiBusLock spiLock;
+    MockSsd1331Transport transport;
+    Ssd1331SpiRenderer renderer(&transport, &spiLock);
+    BundleAgent bpa(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(bpa.init({ 268500005UL, 1 }));
+
+    OledDisplayPlugin oled(&renderer, &storage, 10, 2, &timeProvider, &bpa);
+    oled.setRoleString("SG2 (0005.1)");
+    TEST_ASSERT_TRUE(oled.begin());
+    TEST_ASSERT_TRUE(transport.isInitialized());
+    TEST_ASSERT_TRUE(transport.getResetToggles() >= 2);
+    TEST_ASSERT_TRUE(transport.getCommandCount() >= 20);
+    TEST_ASSERT_EQUAL_UINT32(spiLock.getLockCount(), spiLock.getUnlockCount());
+
+    oled.setLoRaToaBudget(18000, 36000);
+    const char* jsonMsg = "{\"t\":\"msg\",\"u\":\"Alice\",\"m\":\"Hello IPNSIG\"}";
+    StorageHandle_t h = storeTestCborBundle(storage, 268500007UL, 1, 268500005UL, 10, jsonMsg);
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, h);
+
+    BundleMetadata meta = {};
+    meta.storageHandle = h;
+    meta.destNode = 268500005UL;
+    meta.destService = 10;
+    meta.expirationTime = 1750003600UL;
+    bpa.getMetadataTable().add(meta);
+
+    SystemEvent deliv = {};
+    deliv.type = MUON_EVT_BUNDLE_DELIVERED;
+    deliv.payload.u32[0] = h;
+    deliv.payload.u32[1] = 10;
+    SystemBus::getInstance().publish(deliv);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    oled.forceRedraw();
+    TEST_ASSERT_EQUAL_STRING("Alice", oled.getData().lastSender);
+    TEST_ASSERT_EQUAL_STRING("Hello IPNSIG", oled.getData().lastMessage);
+    TEST_ASSERT_EQUAL_UINT32(0, storage.getSize(h)); // Consumed cleanly
+    TEST_ASSERT_TRUE(transport.getDataBytesCount() >= Ssd1331SpiRenderer::WIDTH * Ssd1331SpiRenderer::HEIGHT * 2U);
+    TEST_ASSERT_TRUE(spiLock.getLockCount() == spiLock.getUnlockCount());
+
+    // Confirm framebuffer actually rendered lit pixels in header bar
+    TEST_ASSERT_NOT_EQUAL(0, renderer.getPixelRgb565(2, 2));
+}
+
+void test_actuator_hub_e2e_gpio_rgb_servo_and_legacy() {
+    MockSimpleTime timeProvider(1750000600UL, true);
+    RamStorage storage;
+    BundleAgent bpa(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(bpa.init({ 268500006UL, 1 }));
+
+    ggg::plugins::MockGpioLedHal gpioHal;
+    ggg::plugins::GpioLedPlugin gpioLeds(&gpioHal, true);
+    gpioLeds.configureChannel(0, 10, false); // Red
+    gpioLeds.configureChannel(1, 11, false); // Green
+    gpioLeds.configureChannel(2, 12, false); // Blue
+    TEST_ASSERT_TRUE(gpioLeds.begin());
+
+    ggg::plugins::MockWs2812Hal rgbHal;
+    ggg::plugins::Ws2812LedPlugin rgbLed(&rgbHal, 5, 255);
+    TEST_ASSERT_TRUE(rgbLed.begin());
+
+    ggg::plugins::MockServoHal servoHal;
+    ggg::plugins::ServoMg90sPlugin servo(&servoHal, 6, 500, 2400, 90, 500);
+    TEST_ASSERT_TRUE(servo.begin());
+
+    ActuatorHubPlugin hub(&storage, &bpa, 2);
+    TEST_ASSERT_TRUE(hub.begin());
+
+    const char* cmds[4] = {
+        "{\"t\":\"led\",\"ch\":1,\"a\":1}",
+        "{\"t\":\"rgb\",\"r\":255,\"g\":40,\"b\":10,\"m\":1,\"p\":200}",
+        "{\"t\":\"srv\",\"a\":135}",
+        "CMD:LED_TOGGLE"
+    };
+
+    for (size_t i = 0; i < 4; ++i) {
+        StorageHandle_t h = storeTestCborBundle(storage, 268500004UL, 1, 268500006UL, 2, cmds[i]);
+        BundleMetadata m = {};
+        m.storageHandle = h;
+        m.destNode = 268500006UL;
+        m.destService = 2;
+        bpa.getMetadataTable().add(m);
+
+        SystemEvent ev = {};
+        ev.type = MUON_EVT_BUNDLE_DELIVERED;
+        ev.payload.u32[0] = h;
+        ev.payload.u32[1] = 2;
+        SystemBus::getInstance().publish(ev);
+        while (SystemBus::getInstance().dispatchOne()) {}
+    }
+
+    TEST_ASSERT_TRUE(gpioLeds.getChannelState(1));  // Green ON
+    TEST_ASSERT_TRUE(gpioLeds.getChannelState(0));  // Red toggled ON via CMD:LED_TOGGLE
+    TEST_ASSERT_EQUAL_UINT8(255, rgbHal.getR());
+    TEST_ASSERT_EQUAL_UINT8(40, rgbHal.getG());
+    TEST_ASSERT_EQUAL_UINT8(10, rgbHal.getB());
+    TEST_ASSERT_EQUAL(ggg::plugins::RgbLedMode::BLINK, rgbLed.getMode());
+    TEST_ASSERT_EQUAL_UINT8(135, servo.getAngle());
+    TEST_ASSERT_EQUAL_UINT32(2, hub.getGpioDispatchCount());
+    TEST_ASSERT_EQUAL_UINT32(1, hub.getRgbDispatchCount());
+    TEST_ASSERT_EQUAL_UINT32(1, hub.getServoDispatchCount());
+    TEST_ASSERT_EQUAL_size_t(0, bpa.getMetadataTable().count()); // All consumed
+    TEST_ASSERT_FALSE(hub.processCommandPayload("{\"t\":\"bad\"}", 11));
+    TEST_ASSERT_EQUAL_UINT32(1, hub.getInvalidCount());
+}
+
+void test_bme280_remote_capture_service4_and_explicit_next_hop() {
+    MockSimpleTime timeProvider(1750000700UL, true);
+    RamStorage storage;
+    BundleAgent bpa(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(bpa.init({ 268500002UL, 1 }));
+
+    Bme280Plugin bme(nullptr, &bpa, 0x76, ggg::system::GGG_EVT_APP_TRIGGER, 1, 268484800UL, 6, 1, 3600);
+    bme.setTimeProvider(&timeProvider);
+    bme.setControlEndpoint(4, &storage);
+    TEST_ASSERT_TRUE(bme.begin());
+
+    // Deliver remote capture command {"t":"cap","p":"sg1","d":"ipnsig"} on Service 4
+    const char* capJson = "{\"t\":\"cap\",\"p\":\"sg1\",\"d\":\"ipnsig\"}";
+    StorageHandle_t hCmd = storeTestCborBundle(storage, 268500004UL, 1, 268500002UL, 4, capJson);
+    BundleMetadata cmdMeta = {};
+    cmdMeta.storageHandle = hCmd;
+    cmdMeta.destNode = 268500002UL;
+    cmdMeta.destService = 4;
+    bpa.getMetadataTable().add(cmdMeta);
+
+    SystemEvent ev = {};
+    ev.type = MUON_EVT_BUNDLE_DELIVERED;
+    ev.payload.u32[0] = hCmd;
+    ev.payload.u32[1] = 4;
+    SystemBus::getInstance().publish(ev);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    TEST_ASSERT_EQUAL_UINT32(1, bme.getRemoteCaptureCount());
+    TEST_ASSERT_EQUAL_UINT32(1, bme.getTransmittedCount());
+    TEST_ASSERT_NULL(bpa.getMetadataTable().find(hCmd)); // Command consumed
+
+    // Resulting telemetry bundle MUST target ipn:268484800.6 with explicitNextHopNode = 268500004 (SG1)
+    BundleMetadata outMeta;
+    TEST_ASSERT_TRUE(bpa.getMetadataTable().getOldest(0, outMeta));
+    TEST_ASSERT_EQUAL_UINT32(268484800UL, outMeta.destNode);
+    TEST_ASSERT_EQUAL_UINT32(6, outMeta.destService);
+    TEST_ASSERT_EQUAL_UINT32(268500004UL, outMeta.explicitNextHopNode);
+}
+
+void test_gateway_telemetry_snapshot_ndjson_and_ip_only_dispatch() {
+    static bool s_wifiUp = false;
+    static uint32_t s_nowMs = 100000UL;
+    s_wifiUp = false;
+    s_nowMs = 100000UL;
+
+    MockSimpleTime timeProvider(1750000800UL, true);
+    RamStorage storage;
+    BundleAgent bpa(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(bpa.init({ 268500005UL, 1 }));
+
+    muon::lora::MockLoRaModem modem;
+    muon::lora::LoRaConfig cfg = { 868.0f, 9, 250.0f, 5, 14, 0x12, 8 };
+    muon::lora::LoRaConvergenceLayer loraCl(0, &modem, &storage, cfg, true);
+    loraCl.begin();
+
+    // Queue a dummy bundle in TOA wait state
+    TEST_ASSERT_TRUE(bpa.sendLocalData({ 268484800UL, 6 }, reinterpret_cast<const uint8_t*>("TEST"), 4, 1, 3600));
+    BundleMetadata* bm = bpa.getMetadataTable().getEntryAt(0);
+    TEST_ASSERT_NOT_NULL(bm);
+    bm->retryFlags = BUNDLE_FLAG_WAITING_TOA | BUNDLE_FLAG_RETRY_PENDING;
+    bm->nextRetryTime = 1750000842UL;
+
+    GatewayTelemetryPlugin tel(&bpa, &loraCl, "sg2", 268500004UL, 12, 2000, 30);
+    tel.setMillisProvider([]() { return s_nowMs; });
+    tel.setIpLinkQuery([]() { return s_wifiUp; });
+    tel.setActOnlineFlag(true);
+    tel.setPeriodicTxEnabled(true);
+    TEST_ASSERT_TRUE(tel.begin());
+
+    GatewayTelemetrySnapshot snap;
+    tel.collectSnapshot(snap);
+    TEST_ASSERT_EQUAL_STRING("sg2", snap.nodeTag);
+    TEST_ASSERT_EQUAL_UINT16(1, snap.pendingCount);
+    TEST_ASSERT_EQUAL_size_t(1, snap.retryItemCount);
+    TEST_ASSERT_EQUAL_STRING("TOA", snap.retries[0].state);
+    TEST_ASSERT_EQUAL_UINT32(42, snap.retries[0].nextRetryInSec);
+    TEST_ASSERT_FALSE(snap.wifiConnected);
+    TEST_ASSERT_TRUE(snap.actOnline);
+
+    char ndjson[512];
+    size_t nLen = tel.formatTermNdjson(ndjson, sizeof(ndjson));
+    TEST_ASSERT_TRUE(nLen > 20 && nLen < 512);
+    TEST_ASSERT_EQUAL_CHAR('\n', ndjson[nLen - 1]);
+    TEST_ASSERT_NOT_NULL(strstr(ndjson, "\"op\":\"telemetry\""));
+    TEST_ASSERT_NOT_NULL(strstr(ndjson, "\"st\":\"TOA\""));
+
+    // IP down -> strictly suppress TX (never touch LoRa)
+    TEST_ASSERT_FALSE(tel.transmitNow());
+    TEST_ASSERT_EQUAL_UINT32(1, tel.getSuppressedNoIpCount());
+    TEST_ASSERT_EQUAL_UINT32(0, tel.getTxCount());
+
+    // Bring Wi-Fi/IP UP -> tick triggers prio=0 TTL=30s bundle to 268500004.12
+    s_wifiUp = true;
+    s_nowMs += 2500UL;
+    tel.tick();
+    TEST_ASSERT_EQUAL_UINT32(1, tel.getTxCount());
+    TEST_ASSERT_EQUAL_size_t(2, bpa.getMetadataTable().count());
+
+    bool foundTelBundle = false;
+    for (size_t i = 0; i < bpa.getMetadataTable().capacity(); ++i) {
+        const BundleMetadata* e = bpa.getMetadataTable().getEntryAt(i);
+        if (e && e->destNode == 268500004UL && e->destService == 12) {
+            foundTelBundle = true;
+            TEST_ASSERT_EQUAL_UINT8(0, e->bpPriority);
+            TEST_ASSERT_EQUAL_UINT32(1750000830UL, e->expirationTime);
+        }
+    }
+    TEST_ASSERT_TRUE(foundTelBundle);
+}
+
+void test_term_bridge_ndjson_loopback_and_service_11_12() {
+    class LoopStream : public IInputStream, public IOutputStream {
+    private:
+        uint8_t _buf[2048];
+        size_t _head = 0, _tail = 0, _cnt = 0;
+    public:
+        size_t write(uint8_t b) override {
+            if (_cnt >= sizeof(_buf)) return 0;
+            _buf[_tail] = b;
+            _tail = (_tail + 1) % sizeof(_buf);
+            _cnt++;
+            return 1;
+        }
+        size_t write(const uint8_t* data, size_t len) override {
+            size_t n = 0;
+            for (size_t i = 0; i < len; ++i) n += write(data[i]);
+            return n;
+        }
+        void flush() override {}
+        size_t available() override { return _cnt; }
+        int read() override {
+            if (_cnt == 0) return -1;
+            uint8_t b = _buf[_head];
+            _head = (_head + 1) % sizeof(_buf);
+            _cnt--;
+            return b;
+        }
+        void flushRX() override { _head = _tail = _cnt = 0; }
+        void feedStr(const char* s) { write(reinterpret_cast<const uint8_t*>(s), strlen(s)); }
+        size_t drainAll(char* out, size_t maxLen) {
+            size_t n = 0;
+            while (_cnt > 0 && n + 1 < maxLen) {
+                int c = read();
+                if (c < 0) break;
+                out[n++] = static_cast<char>(c);
+            }
+            out[n] = '\0';
+            return n;
+        }
+    };
+
+    MockSimpleTime timeProvider(1750000900UL, true);
+    RamStorage storage;
+    BundleAgent bpa(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(bpa.init({ 268500004UL, 1 }));
+
+    GatewayTelemetryPlugin sg1Tel(&bpa, nullptr, "sg1", 0, 12, 2000, 30);
+    sg1Tel.begin();
+
+    LoopStream termIn;
+    LoopStream termOut;
+    TermBridgePlugin bridge(&termIn, &termOut, &bpa, &storage, &sg1Tel, 11, 12);
+    bridge.setTimeProvider(&timeProvider);
+    TEST_ASSERT_TRUE(bridge.begin());
+
+    char outBuf[2048];
+    termOut.drainAll(outBuf, sizeof(outBuf));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"op\":\"hello\""));
+
+    // 1. Ping -> Pong
+    termIn.feedStr("{\"op\":\"ping\"}\n");
+    bridge.tick();
+    termOut.drainAll(outBuf, sizeof(outBuf));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"op\":\"pong\""));
+
+    // 2. Web message -> 268500007.1
+    termIn.feedStr("{\"op\":\"send_web_msg\",\"text\":\"Demo Ready\"}\n");
+    bridge.tick();
+    termOut.drainAll(outBuf, sizeof(outBuf));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"op\":\"cmd_ack\""));
+
+    // 3. Sensor trigger -> 268500002.4 via explicitNextHopNode=268500003 (nodeb_c)
+    termIn.feedStr("{\"op\":\"trigger_sensor\",\"path\":\"nodeb_c\",\"dest\":\"portal\"}\n");
+    // 4. Actuator command -> 268500006.2 via explicitNextHopNode=268500005 (sg2)
+    termIn.feedStr("{\"op\":\"cmd_actuator\",\"t\":\"rgb\",\"r\":0,\"g\":255,\"b\":0,\"m\":0}\n");
+    bridge.tick();
+
+    bool foundWeb = false, foundCap = false, foundAct = false;
+    for (size_t i = 0; i < bpa.getMetadataTable().capacity(); ++i) {
+        const BundleMetadata* e = bpa.getMetadataTable().getEntryAt(i);
+        if (!e) continue;
+        if (e->destNode == 268500007UL && e->destService == 1) foundWeb = true;
+        if (e->destNode == 268500002UL && e->destService == 4 && e->explicitNextHopNode == 268500003UL) foundCap = true;
+        if (e->destNode == 268500006UL && e->destService == 2 && e->explicitNextHopNode == 268500005UL) foundAct = true;
+    }
+    TEST_ASSERT_TRUE(foundWeb);
+    TEST_ASSERT_TRUE(foundCap);
+    TEST_ASSERT_TRUE(foundAct);
+
+    // 5. Deliver Service 11 chat bundle -> emits bundle_msg NDJSON
+    StorageHandle_t hMsg = storeTestCborBundle(storage, 268500007UL, 1, 268500004UL, 11, "{\"t\":\"msg\",\"u\":\"Bob\",\"m\":\"Hi TERM\"}");
+    BundleMetadata msgMeta = {};
+    msgMeta.storageHandle = hMsg;
+    bpa.getMetadataTable().add(msgMeta);
+
+    SystemEvent evMsg = {};
+    evMsg.type = MUON_EVT_BUNDLE_DELIVERED;
+    evMsg.payload.u32[0] = hMsg;
+    evMsg.payload.u32[1] = 11;
+    SystemBus::getInstance().publish(evMsg);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    termOut.drainAll(outBuf, sizeof(outBuf));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"op\":\"bundle_msg\""));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"from\":\"Bob\""));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"text\":\"Hi TERM\""));
+
+    // 6. Deliver Service 12 SG2 telemetry -> caches and streams on req_telemetry
+    StorageHandle_t hTel = storeTestCborBundle(storage, 268500005UL, 1, 268500004UL, 12,
+                                               "{\"op\":\"telemetry\",\"node\":\"sg2\",\"pending\":3,\"wifi\":1}");
+    BundleMetadata telMeta = {};
+    telMeta.storageHandle = hTel;
+    bpa.getMetadataTable().add(telMeta);
+
+    SystemEvent evTel = {};
+    evTel.type = MUON_EVT_BUNDLE_DELIVERED;
+    evTel.payload.u32[0] = hTel;
+    evTel.payload.u32[1] = 12;
+    SystemBus::getInstance().publish(evTel);
+    while (SystemBus::getInstance().dispatchOne()) {}
+
+    TEST_ASSERT_TRUE(bridge.hasCachedSg2Telemetry());
+    termOut.drainAll(outBuf, sizeof(outBuf));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"node\":\"sg2\""));
+
+    termIn.feedStr("{\"op\":\"req_telemetry\",\"target\":\"all\"}\n");
+    bridge.tick();
+    termOut.drainAll(outBuf, sizeof(outBuf));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"node\":\"sg1\""));
+    TEST_ASSERT_NOT_NULL(strstr(outBuf, "\"node\":\"sg2\""));
+}
+
+// ============================================================================
 // Main Unity Test Runner
 // ============================================================================
 int main(int argc, char **argv) {
@@ -1129,6 +1517,13 @@ int main(int argc, char **argv) {
     RUN_TEST(test_dtn_portal_discovery_tailnet_gateway_helper);
     RUN_TEST(test_dtn_portal_discovery_tailnet_direct_routed);
     RUN_TEST(test_dtn_portal_discovery_non_tailnet_fallback);
+
+    // 8. IPNSIG Demo Phase 3 Plugins
+    RUN_TEST(test_ssd1331_spi_renderer_and_json_oled_message);
+    RUN_TEST(test_actuator_hub_e2e_gpio_rgb_servo_and_legacy);
+    RUN_TEST(test_bme280_remote_capture_service4_and_explicit_next_hop);
+    RUN_TEST(test_gateway_telemetry_snapshot_ndjson_and_ip_only_dispatch);
+    RUN_TEST(test_term_bridge_ndjson_loopback_and_service_11_12);
 
     return UNITY_END();
 }

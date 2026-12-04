@@ -14,16 +14,19 @@
 #include <ggg/core/IPlugin.h>
 #include <ggg/hal/IStorage.h>
 #include <muon/bpa/ITimeProvider.h>
+#if __has_include("autoconf.h")
+#include "autoconf.h"
+#endif
+
+#if defined(ESP_PLATFORM) || defined(TARGET_NATIVE) || defined(GGG_TARGET_NATIVE) || defined(CONFIG_MUON_OLED_DRIVER_SSD1331_SPI)
+#include <ggg/plugins/SdStorage.h>
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <cstring>
 #include <cstdio>
 
-#if __has_include("autoconf.h")
-#include "autoconf.h"
-#endif
-
-#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
+#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE) && defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY)
 #include <Arduino.h>
 #include <Wire.h>
 #include <U8g2lib.h>
@@ -75,6 +78,10 @@ struct OledDashboardData {
     char     rtcStr[12];
     bool     isRtcAuthoritative;
     uint16_t scrollOffset;
+    // Sender & Duty Cycle ToA Telemetry (RGB OLED)
+    char     lastSender[20];
+    uint32_t loraToaBudgetMs;
+    uint32_t loraToaMaxMs;
 };
 
 /**
@@ -131,7 +138,143 @@ private:
     OledDashboardData _lastData;
 };
 
-#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
+#if defined(ESP_PLATFORM) || defined(TARGET_NATIVE) || defined(GGG_TARGET_NATIVE) || defined(CONFIG_MUON_OLED_DRIVER_SSD1331_SPI)
+/**
+ * @brief Low-level SPI hardware transport abstraction for SSD1331 96x64 RGB OLED.
+ */
+class ISsd1331Transport {
+public:
+    virtual ~ISsd1331Transport() = default;
+    virtual bool begin() = 0;
+    virtual void setReset(bool high) = 0;
+    virtual void writeCommand(uint8_t cmd) = 0;
+    virtual void writeCommandSeq(const uint8_t* cmds, size_t len) = 0;
+    virtual void writeData(const uint8_t* data, size_t len) = 0;
+    virtual void delayMs(uint32_t ms) = 0;
+};
+
+/**
+ * @brief Deterministic Mock transport for native host unit tests.
+ */
+class MockSsd1331Transport : public ISsd1331Transport {
+public:
+    MockSsd1331Transport()
+        : _initialized(false), _cmdCount(0), _dataBytesCount(0), _resetToggles(0), _lastByteCount(0) {
+        memset(_lastCmds, 0, sizeof(_lastCmds));
+        memset(_lastData, 0, sizeof(_lastData));
+    }
+
+    bool begin() override {
+        _initialized = true;
+        return true;
+    }
+
+    void setReset(bool high) override {
+        (void)high;
+        _resetToggles++;
+    }
+
+    void writeCommand(uint8_t cmd) override {
+        if (_cmdCount < sizeof(_lastCmds)) {
+            _lastCmds[_cmdCount] = cmd;
+        }
+        _cmdCount++;
+    }
+
+    void writeCommandSeq(const uint8_t* cmds, size_t len) override {
+        for (size_t i = 0; i < len; ++i) {
+            writeCommand(cmds[i]);
+        }
+    }
+
+    void writeData(const uint8_t* data, size_t len) override {
+        _dataBytesCount += len;
+        if (data != nullptr && len > 0) {
+            size_t copyLen = (len < sizeof(_lastData)) ? len : sizeof(_lastData);
+            memcpy(_lastData, data, copyLen);
+            _lastByteCount = copyLen;
+        }
+    }
+
+    void delayMs(uint32_t ms) override { (void)ms; }
+
+    bool isInitialized() const { return _initialized; }
+    size_t getCommandCount() const { return _cmdCount; }
+    size_t getDataBytesCount() const { return _dataBytesCount; }
+    size_t getResetToggles() const { return _resetToggles; }
+    const uint8_t* getLastCommands() const { return _lastCmds; }
+    const uint8_t* getLastData() const { return _lastData; }
+    size_t getLastDataLen() const { return _lastByteCount; }
+
+private:
+    bool    _initialized;
+    size_t  _cmdCount;
+    size_t  _dataBytesCount;
+    size_t  _resetToggles;
+    uint8_t _lastCmds[64];
+    uint8_t _lastData[256];
+    size_t  _lastByteCount;
+};
+
+#if defined(ESP_PLATFORM)
+/**
+ * @brief ESP-IDF SPI Master transport for SSD1331 sharing bus safely via ISpiBusLock.
+ */
+class EspIdfSsd1331Transport : public ISsd1331Transport {
+public:
+    EspIdfSsd1331Transport(int hostId, int pinMosi, int pinSclk, int pinCs, int pinDc, int pinRst, uint32_t clockHz = 8000000);
+    bool begin() override;
+    void setReset(bool high) override;
+    void writeCommand(uint8_t cmd) override;
+    void writeCommandSeq(const uint8_t* cmds, size_t len) override;
+    void writeData(const uint8_t* data, size_t len) override;
+    void delayMs(uint32_t ms) override;
+
+private:
+    int      _hostId;
+    int      _pinMosi;
+    int      _pinSclk;
+    int      _pinCs;
+    int      _pinDc;
+    int      _pinRst;
+    uint32_t _clockHz;
+    void*    _spiHandle;
+    bool     _initialized;
+};
+#endif
+
+/**
+ * @brief 96x64 16-bit RGB565 SSD1331 SPI renderer for Waveshare / SG2 OLED+microSD module.
+ */
+class Ssd1331SpiRenderer : public IOledRenderer {
+public:
+    static constexpr uint8_t WIDTH  = 96;
+    static constexpr uint8_t HEIGHT = 64;
+
+    explicit Ssd1331SpiRenderer(ISsd1331Transport* transport,
+                                ggg::plugins::ISpiBusLock* spiLock = nullptr);
+
+    bool begin() override;
+    void draw(const OledDashboardData& data) override;
+
+    uint16_t getPixelRgb565(uint8_t x, uint8_t y) const;
+    size_t getDrawCount() const { return _drawCount; }
+
+private:
+    ISsd1331Transport*         _transport;
+    ggg::plugins::ISpiBusLock* _spiLock;
+    uint16_t                   _fb[WIDTH * HEIGHT]; // Static 12,288B RGB565 framebuffer (Zero-Malloc)
+    size_t                     _drawCount;
+    bool                       _initialized;
+
+    void fillRect(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint16_t color);
+    void drawChar(uint8_t x, uint8_t y, char c, uint16_t fg, uint16_t bg);
+    void drawString(uint8_t x, uint8_t y, const char* str, uint16_t fg, uint16_t bg, size_t maxChars);
+    void flushFramebuffer();
+};
+#endif
+
+#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE) && defined(CONFIG_MUON_PLUGIN_OLED_DISPLAY)
 
 #if defined(CONFIG_MUON_OLED_HAS_RESET_PIN) && defined(CONFIG_MUON_OLED_PIN_RESET) && (CONFIG_MUON_OLED_PIN_RESET >= 0)
 #define MUON_OLED_DEFAULT_RESET_PIN CONFIG_MUON_OLED_PIN_RESET
@@ -376,12 +519,13 @@ public:
                       muon::bpa::ITimeProvider* timeProvider = nullptr,
                       muon::bpa::BundleAgent* bpa = nullptr);
 
-    virtual ~OledDisplayPlugin() override = default;
+    virtual ~OledDisplayPlugin() override { end(); }
 
     /**
      * @brief Initialises the display and subscribes to the SystemBus.
      */
     bool begin() override;
+    void end();
 
     /**
      * @brief Event listener callback invoked when events are dispatched on SystemBus.
@@ -454,6 +598,17 @@ public:
      */
     void setTimeProvider(muon::bpa::ITimeProvider* tp) {
         _timeProvider = tp;
+    }
+
+    /**
+     * @brief Updates LoRa 1% duty-cycle Time-on-Air budget for the dashboard bar.
+     */
+    void setLoRaToaBudget(uint32_t availMs, uint32_t maxMs) {
+        if (_data.loraToaBudgetMs != availMs || _data.loraToaMaxMs != maxMs) {
+            _data.loraToaBudgetMs = availMs;
+            _data.loraToaMaxMs = maxMs;
+            _isDirty = true;
+        }
     }
 
     /**

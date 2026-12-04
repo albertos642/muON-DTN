@@ -21,6 +21,65 @@ if MUON_LORA_CL_ENABLED
         help
           Unique Link ID assigned to this LoRa Convergence Layer in CLM and Routing.
 
+    menu "LoRaCLv2 Physical Addressing (2-Byte DestAddr)"
+        config MUON_LORA_LOCAL_ADDR
+            hex "Local 16-bit LoRaCLv2 Address (0xFFFF = Promiscuous/Broadcast)"
+            default 0x0002 if MUON_NODE_ROLE_A
+            default 0x0003 if MUON_NODE_ROLE_B
+            default 0x0004 if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+            default 0xFFFF
+            help
+              16-bit physical LoRa address accepted by this node on RX in addition to 0xFFFF.
+
+        config MUON_LORA_PEER_1_ENABLE
+            bool "Pre-configure LoRa Peer Address Entry 1"
+            default n
+        config MUON_LORA_PEER_1_NODE
+            int "Peer 1 IPN Node Number"
+            depends on MUON_LORA_PEER_1_ENABLE
+            default 268500003
+        config MUON_LORA_PEER_1_ADDR
+            hex "Peer 1 LoRaCLv2 16-bit Address"
+            depends on MUON_LORA_PEER_1_ENABLE
+            default 0x0003
+
+        config MUON_LORA_PEER_2_ENABLE
+            bool "Pre-configure LoRa Peer Address Entry 2"
+            default n
+        config MUON_LORA_PEER_2_NODE
+            int "Peer 2 IPN Node Number"
+            depends on MUON_LORA_PEER_2_ENABLE
+            default 268500004
+        config MUON_LORA_PEER_2_ADDR
+            hex "Peer 2 LoRaCLv2 16-bit Address"
+            depends on MUON_LORA_PEER_2_ENABLE
+            default 0x0004
+
+        config MUON_LORA_PEER_3_ENABLE
+            bool "Pre-configure LoRa Peer Address Entry 3"
+            default n
+        config MUON_LORA_PEER_3_NODE
+            int "Peer 3 IPN Node Number"
+            depends on MUON_LORA_PEER_3_ENABLE
+            default 268500002
+        config MUON_LORA_PEER_3_ADDR
+            hex "Peer 3 LoRaCLv2 16-bit Address"
+            depends on MUON_LORA_PEER_3_ENABLE
+            default 0x0002
+
+        config MUON_LORA_PEER_4_ENABLE
+            bool "Pre-configure LoRa Peer Address Entry 4"
+            default n
+        config MUON_LORA_PEER_4_NODE
+            int "Peer 4 IPN Node Number"
+            depends on MUON_LORA_PEER_4_ENABLE
+            default 268500005
+        config MUON_LORA_PEER_4_ADDR
+            hex "Peer 4 LoRaCLv2 16-bit Address"
+            depends on MUON_LORA_PEER_4_ENABLE
+            default 0x0005
+    endmenu
+
     choice
         prompt "LoRa Modem Hardware Driver"
         default MUON_LORA_MODEM_LR1121 if BOARD_WAVESHARE_ESP32S3_LR1121

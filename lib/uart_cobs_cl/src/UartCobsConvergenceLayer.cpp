@@ -27,7 +27,10 @@ UartCobsConvergenceLayer::UartCobsConvergenceLayer(uint8_t linkId,
       _outStream(outStream),
       _storage(storage),
       _timeSyncCallback(nullptr),
+      _dtnTimeProvider(nullptr),
       _timeSyncEnabled(timeSyncEnabled),
+      _syncRole(timeSyncEnabled ? UartSyncRole::REQUESTER : UartSyncRole::DISABLED),
+      _requireSyncForTx(false),
       _timeProvider(nullptr),
       _internalTickMs(0),
       _lastSyncReqMs(0),
@@ -108,8 +111,30 @@ void UartCobsConvergenceLayer::feedWireByte(uint8_t wireByte) {
         }
 
         if (_isSyncFrame) {
-            // Expected sync frame: 4 bytes DTN epoch + 2 bytes CRC
-            if (_syncBufferLen == 6) {
+            if (_syncBufferLen == 2) {
+                // 3-byte decoded SYNC REQUEST: Header + 2 bytes CRC16
+                uint16_t receivedCrc = ((uint16_t)_syncBuffer[0] << 8) | _syncBuffer[1];
+                if (_runningRxCrc == receivedCrc) {
+                    bool wasConnected = _isHostConnected;
+                    _isHostConnected = true;
+                    _lastSyncRxMs = getNowMs();
+
+                    if (!wasConnected) {
+                        ggg::system::SystemEvent hostEv = {};
+                        hostEv.type = muon::events::MUON_EVT_HOST_STATE;
+                        hostEv.source = _linkId;
+                        hostEv.payload.u32[0] = _linkId;
+                        hostEv.payload.u32[1] = 1; // Connected
+                        ggg::system::SystemBus::getInstance().publish(hostEv);
+                    }
+
+                    if (_syncRole == UartSyncRole::RESPONDER) {
+                        uint32_t nowDtn = (_dtnTimeProvider != nullptr) ? _dtnTimeProvider->getDtnTimestamp() : 0;
+                        sendSyncResponse(nowDtn);
+                    }
+                }
+            } else if (_syncBufferLen == 6) {
+                // 7-byte decoded SYNC RESPONSE: Header + 4 bytes DTN epoch + 2 bytes CRC
                 uint16_t computedCrc = Crc16Ccitt::update(_runningRxCrc, _syncBuffer, 4);
                 uint16_t receivedCrc = ((uint16_t)_syncBuffer[4] << 8) | _syncBuffer[5];
                 if (computedCrc == receivedCrc) {
@@ -240,7 +265,7 @@ void UartCobsConvergenceLayer::tick() {
         ggg::system::SystemBus::getInstance().publish(hostEv);
     }
 
-    if (_timeSyncEnabled) {
+    if (_timeSyncEnabled && _syncRole == UartSyncRole::REQUESTER) {
         if (_lastSyncReqMs == 0 || (now - _lastSyncReqMs >= 5000)) {
             _lastSyncReqMs = now;
             sendSyncRequest();
@@ -285,6 +310,10 @@ bool UartCobsConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHa
     (void)qos;
     (void)destNode;
     if (_outStream == nullptr || _storage == nullptr) {
+        return false;
+    }
+    if (!isLinkAvailable()) {
+        MUON_LOG_LN("[UARTCL] Peer link not connected yet (RequireSyncForTx active).");
         return false;
     }
 
@@ -364,6 +393,42 @@ void UartCobsConvergenceLayer::sendSyncRequest() {
     };
 
     uint8_t encoded[8];
+    size_t encLen = CobsCodec::encode(raw, sizeof(raw), encoded, sizeof(encoded));
+    if (encLen == 0) {
+        return;
+    }
+
+    _outStream->write(UARTCL_DELIMITER);
+    _outStream->write(encoded, encLen);
+    _outStream->write(UARTCL_DELIMITER);
+    _outStream->flush();
+}
+
+void UartCobsConvergenceLayer::sendSyncResponse(uint32_t dtnEpochSeconds) {
+    if (_outStream == nullptr) {
+        return;
+    }
+
+    MUON_LOG_STR("[UARTCL] Transmitting SYNC response frame (DTN=");
+    MUON_LOG_U32(dtnEpochSeconds);
+    MUON_LOG_LN(")...");
+
+    uint8_t control = makeControlHeader(UARTCL_FLAG_SYNC);
+    uint8_t payload[5] = {
+        control,
+        static_cast<uint8_t>((dtnEpochSeconds >> 24) & 0xFF),
+        static_cast<uint8_t>((dtnEpochSeconds >> 16) & 0xFF),
+        static_cast<uint8_t>((dtnEpochSeconds >> 8) & 0xFF),
+        static_cast<uint8_t>(dtnEpochSeconds & 0xFF)
+    };
+    uint16_t crc = Crc16Ccitt::update(Crc16Ccitt::INITIAL_VALUE, payload, sizeof(payload));
+    uint8_t raw[7] = {
+        payload[0], payload[1], payload[2], payload[3], payload[4],
+        static_cast<uint8_t>((crc >> 8) & 0xFF),
+        static_cast<uint8_t>(crc & 0xFF)
+    };
+
+    uint8_t encoded[12];
     size_t encLen = CobsCodec::encode(raw, sizeof(raw), encoded, sizeof(encoded));
     if (encLen == 0) {
         return;

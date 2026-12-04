@@ -23,6 +23,9 @@ BundleAgent::BundleAgent(ggg::hal::IStorage* storage,
       _currentSequenceNumber(0),
       _prngState(0x9E3779B9UL)
 {
+    for (size_t i = 0; i < MAX_TRACKED_LINKS; ++i) {
+        _toaGates[i] = { false, 0, 0, 0 };
+    }
 #if defined(CONFIG_MUON_BPA_RETRY_POLICY_FIXED_RANDOM)
     _retryConfig.policy = RetryBackoffPolicy::FIXED_RANDOM;
 #elif defined(CONFIG_MUON_BPA_RETRY_POLICY_FIXED_INTERVAL)
@@ -95,7 +98,8 @@ void BundleAgent::onEvent(const ggg::system::SystemEvent& event) {
                 const events::AppDataSubmission* sub = static_cast<const events::AppDataSubmission*>(event.payload.ptr);
                 sendLocalData(IpnEndpointId{sub->destNode, sub->destService},
                               sub->payloadData, sub->payloadLength,
-                              sub->priority, sub->lifetimeSec);
+                              sub->priority, sub->lifetimeSec,
+                              sub->explicitNextHopNode);
             }
             break;
         }
@@ -109,7 +113,8 @@ bool BundleAgent::sendLocalData(const IpnEndpointId& destination,
                                 const uint8_t* payloadData,
                                 size_t length,
                                 uint8_t priority,
-                                uint32_t lifetimeSec)
+                                uint32_t lifetimeSec,
+                                uint32_t explicitNextHopNode)
 {
     MUON_LOG_STR("[BPA] sendLocalData: Dest=ipn:");
     MUON_LOG_U32(destination.nodeNbr);
@@ -165,6 +170,8 @@ bool BundleAgent::sendLocalData(const IpnEndpointId& destination,
         return false;
     }
 
+    size_t storedBytes = _storage->getSize(bundleHandle);
+
     // Register metadata in O(1) static custody table
     BundleMetadata meta;
     meta.storageHandle = bundleHandle;
@@ -177,6 +184,8 @@ bool BundleAgent::sendLocalData(const IpnEndpointId& destination,
     meta.nextRetryTime = 0;
     meta.lastLinkId = 0xFF;
     meta.retryFlags = BUNDLE_FLAG_IN_FLIGHT;
+    meta.bundleSizeBytes = (storedBytes > 0xFFFFU) ? 0xFFFFU : static_cast<uint16_t>(storedBytes);
+    meta.explicitNextHopNode = explicitNextHopNode;
 
     if (!_metaTable.add(meta)) {
         MUON_LOG_LN("[BPA] ERROR: Failed to add metadata entry!");
@@ -187,7 +196,7 @@ bool BundleAgent::sendLocalData(const IpnEndpointId& destination,
     MUON_LOG_STR("[BPA] Bundle stored (Handle: ");
     MUON_LOG_U32(bundleHandle);
     MUON_LOG_STR(", Size: ");
-    MUON_LOG_U32(_storage->getSize(bundleHandle));
+    MUON_LOG_U32(storedBytes);
     MUON_LOG_STR(" B). Custody registered (Active: ");
     MUON_LOG_U32(_metaTable.count());
     MUON_LOG_LN(")");
@@ -210,7 +219,8 @@ bool BundleAgent::sendLocalData(const IpnEndpointId& destination,
 bool BundleAgent::sendLocalDataFromStorage(const IpnEndpointId& destination,
                                           ggg::hal::StorageHandle_t payloadHandle,
                                           uint8_t priority,
-                                          uint32_t lifetimeSec)
+                                          uint32_t lifetimeSec,
+                                          uint32_t explicitNextHopNode)
 {
     if (!_storage || !_timeProvider || payloadHandle == GGG_INVALID_HANDLE) {
         return false;
@@ -248,6 +258,8 @@ bool BundleAgent::sendLocalDataFromStorage(const IpnEndpointId& destination,
         return false;
     }
 
+    size_t storedBytes = _storage->getSize(bundleHandle);
+
     BundleMetadata meta;
     meta.storageHandle = bundleHandle;
     meta.destNode = destination.nodeNbr;
@@ -259,6 +271,8 @@ bool BundleAgent::sendLocalDataFromStorage(const IpnEndpointId& destination,
     meta.nextRetryTime = 0;
     meta.lastLinkId = 0xFF;
     meta.retryFlags = BUNDLE_FLAG_IN_FLIGHT;
+    meta.bundleSizeBytes = (storedBytes > 0xFFFFU) ? 0xFFFFU : static_cast<uint16_t>(storedBytes);
+    meta.explicitNextHopNode = explicitNextHopNode;
 
     if (!_metaTable.add(meta)) {
         _storage->deleteRecord(bundleHandle);
@@ -408,6 +422,7 @@ void BundleAgent::handleRxReady(ggg::hal::StorageHandle_t bundleHandle) {
     }
 
     // Track bundle in metadata custody table
+    size_t rxStoredBytes = _storage->getSize(bundleHandle);
     BundleMetadata meta;
     meta.storageHandle = bundleHandle;
     meta.destNode = header.destination.nodeNbr;
@@ -419,6 +434,8 @@ void BundleAgent::handleRxReady(ggg::hal::StorageHandle_t bundleHandle) {
     meta.nextRetryTime = 0;
     meta.lastLinkId = 0xFF;
     meta.retryFlags = BUNDLE_FLAG_IN_FLIGHT;
+    meta.bundleSizeBytes = (rxStoredBytes > 0xFFFFU) ? 0xFFFFU : static_cast<uint16_t>(rxStoredBytes);
+    meta.explicitNextHopNode = 0;
 
     _metaTable.add(meta);
 
@@ -518,7 +535,63 @@ void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle, uint8
     meta->retryFlags &= static_cast<uint8_t>(~BUNDLE_FLAG_IN_FLIGHT);
     meta->lastLinkId = linkId;
 
-    if (_retryConfig.eventDrivenIpGating && failReason == muon::events::MUON_TX_FAIL_LINK_DOWN) {
+    uint16_t reason = muon::events::unpackTxFailReason(failReason);
+    uint16_t hintWaitSec = muon::events::unpackTxFailWaitSec(failReason);
+    uint32_t now = _timeProvider ? _timeProvider->getDtnTimestamp() : 0;
+
+    if (reason == muon::events::MUON_TX_FAIL_TOA_EXHAUSTED) {
+        if (hintWaitSec == 0xFFFFU) {
+            MUON_LOG_STR("[BPA] Handle ");
+            MUON_LOG_U32(sessionHandle);
+            MUON_LOG_LN(" exceeds max LoRa ToA capacity! Dropping permanently.");
+            _metaTable.remove(sessionHandle);
+            if (_storage != nullptr) {
+                _storage->deleteRecord(sessionHandle);
+            }
+            return;
+        }
+
+        uint32_t waitSec = (hintWaitSec > 0) ? static_cast<uint32_t>(hintWaitSec) : 1;
+        uint32_t gateUntil = now + waitSec;
+        meta->retryFlags = BUNDLE_FLAG_RETRY_PENDING | BUNDLE_FLAG_WAITING_TOA;
+        meta->nextRetryTime = gateUntil;
+
+        if (linkId < MAX_TRACKED_LINKS) {
+            LinkToaGate& gate = _toaGates[linkId];
+            if (!gate.active || now >= gate.gateUntilSec) {
+                gate.active = true;
+                gate.gateUntilSec = gateUntil;
+                gate.blockedMinSizeBytes = meta->bundleSizeBytes;
+                gate.blockedPriority = meta->bpPriority;
+            } else {
+                if (gateUntil > gate.gateUntilSec) {
+                    gate.gateUntilSec = gateUntil;
+                }
+                if (meta->bundleSizeBytes > 0 &&
+                    (gate.blockedMinSizeBytes == 0 || meta->bundleSizeBytes < gate.blockedMinSizeBytes)) {
+                    gate.blockedMinSizeBytes = meta->bundleSizeBytes;
+                }
+                if (meta->bpPriority > gate.blockedPriority) {
+                    gate.blockedPriority = meta->bpPriority;
+                }
+            }
+        }
+
+        MUON_LOG_STR("[BPA] ToA exhausted on Link ");
+        MUON_LOG_U32(linkId);
+        MUON_LOG_STR(" for Handle ");
+        MUON_LOG_U32(sessionHandle);
+        MUON_LOG_STR(" (");
+        MUON_LOG_U32(meta->bundleSizeBytes);
+        MUON_LOG_STR(" B, prio ");
+        MUON_LOG_U32(meta->bpPriority);
+        MUON_LOG_STR("). Deferred ");
+        MUON_LOG_U32(waitSec);
+        MUON_LOG_LN("s without consuming retries.");
+        return;
+    }
+
+    if (_retryConfig.eventDrivenIpGating && reason == muon::events::MUON_TX_FAIL_LINK_DOWN) {
         meta->retryFlags = BUNDLE_FLAG_WAITING_IP;
         meta->nextRetryTime = 0;
         MUON_LOG_STR("[BPA] IP Link Down on Link ");
@@ -559,7 +632,6 @@ void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle, uint8
     }
 
     uint32_t delaySec = computeBackoffSec(meta->localRetryCount);
-    uint32_t now = _timeProvider ? _timeProvider->getDtnTimestamp() : 0;
     meta->nextRetryTime = now + delaySec;
     meta->retryFlags = BUNDLE_FLAG_RETRY_PENDING;
 
@@ -570,6 +642,23 @@ void BundleAgent::handleTxFailure(ggg::hal::StorageHandle_t sessionHandle, uint8
     MUON_LOG_STR("s, DynamicPriority=");
     MUON_LOG_I32(meta->localDynamicPriority);
     MUON_LOG_LN(").");
+}
+
+bool BundleAgent::isEntryBlockedByToaGate(const BundleMetadata* entry, uint32_t now) const {
+    if (!entry || entry->lastLinkId >= MAX_TRACKED_LINKS) {
+        return false;
+    }
+    const LinkToaGate& gate = _toaGates[entry->lastLinkId];
+    if (!gate.active || now >= gate.gateUntilSec) {
+        return false;
+    }
+    // Preemption rule: strictly smaller AND strictly higher priority may bypass the ToA block
+    if (entry->bundleSizeBytes > 0 &&
+        entry->bundleSizeBytes < gate.blockedMinSizeBytes &&
+        entry->bpPriority > gate.blockedPriority) {
+        return false;
+    }
+    return true;
 }
 
 void BundleAgent::handleNetUp() {
@@ -623,6 +712,16 @@ void BundleAgent::tick() {
     uint32_t now = _timeProvider->getDtnTimestamp();
     _metaTable.purgeExpired(now, _storage);
 
+    // Clear expired per-link ToA deferral gates
+    for (size_t l = 0; l < MAX_TRACKED_LINKS; ++l) {
+        if (_toaGates[l].active && now >= _toaGates[l].gateUntilSec) {
+            _toaGates[l].active = false;
+            _toaGates[l].gateUntilSec = 0;
+            _toaGates[l].blockedMinSizeBytes = 0;
+            _toaGates[l].blockedPriority = 0;
+        }
+    }
+
     // Find best eligible bundle whose backoff timer has elapsed (max 1 dispatch per tick)
     BundleMetadata* candidate = nullptr;
     for (size_t i = 0; i < BundleMetadataTable::MAX_ENTRIES; ++i) {
@@ -632,7 +731,8 @@ void BundleAgent::tick() {
         }
         if ((entry->retryFlags & BUNDLE_FLAG_RETRY_PENDING) != 0 &&
             (entry->retryFlags & BUNDLE_FLAG_WAITING_IP) == 0 &&
-            now >= entry->nextRetryTime)
+            now >= entry->nextRetryTime &&
+            !isEntryBlockedByToaGate(entry, now))
         {
             if (candidate == nullptr ||
                 entry->bpPriority > candidate->bpPriority ||

@@ -30,7 +30,39 @@ if MUON_UART_COBS_CL_ENABLED
         bool "Enable DTN Epoch Time Synchronization"
         default y
         help
-          Requests and accepts time sync frames (UARTCL_FLAG_SYNC) from the Gateway.
+          Requests and accepts time sync frames (UARTCL_FLAG_SYNC) from peer or Gateway.
+
+    choice
+        prompt "UARTCL-COBS Sync Role"
+        depends on MUON_UART_COBS_TIME_SYNC_ENABLED
+        default MUON_UART_COBS_SYNC_RESPONDER if MUON_NODE_ROLE_ESP32S3_SUPERGATEWAY
+        default MUON_UART_COBS_SYNC_REQUESTER
+        help
+          REQUESTER periodically emits Sync Requests (Node B / Node ACT).
+          RESPONDER answers Sync Requests with local authoritative DTN time (SG2 -> ACT).
+
+        config MUON_UART_COBS_SYNC_REQUESTER
+            bool "Sync Requester (Peer / Actuator / Edge)"
+
+        config MUON_UART_COBS_SYNC_RESPONDER
+            bool "Sync Responder (SuperGateway Time Authority)"
+    endchoice
+
+    config MUON_UART_COBS_REQUIRE_SYNC_FOR_TX
+        bool "Require Peer Liveness (Sync Keepalive) before TX"
+        default n
+        help
+          When enabled, transmitBundle defers via BPA Store-And-Forward if peer
+          Sync keepalive timed out (>12s silence).
+
+    if !TOOLCHAIN_ESP_IDF && !CHIP_ESP32S3
+        config MUON_UART_ARDUINO_USE_SERIAL1
+            bool "Use Hardware UART Serial1 (SAMD21 Pins 13/14) instead of USB CDC Serial"
+            default n
+            help
+              Uses Hardware Serial1 for binary UARTCL-COBS frames (e.g. MKR Zero <-> SG2)
+              keeping USB CDC Serial clean for diagnostic logging.
+    endif
 
     if TOOLCHAIN_ESP_IDF || CHIP_ESP32S3
     menu "ESP-IDF Transport & Port Configuration"

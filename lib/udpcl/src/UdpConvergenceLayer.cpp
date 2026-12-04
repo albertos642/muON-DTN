@@ -214,7 +214,6 @@ void UdpConvergenceLayer::setDialect(IUdpDialect* dialect) {
 
 bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
     (void)qos;
-    (void)destNode;
     if (!isLinkAvailable()) {
         MUON_LOG_LN("[UDPCL] IP link unavailable; deferring TX to BPA Store-And-Forward.");
         return false;
@@ -227,19 +226,22 @@ bool UdpConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle,
     uint16_t targetPort = _remotePort;
     IUdpDialect* targetDialect = _dialect;
 
-    // Inspect bundle header to extract destination node for multi-peer routing
-    bpa::StorageInputStream inStream(*_storage, bundleHandle);
-    bpa::BundleHeader header;
-    size_t payloadLength = 0;
-    if (bpa::CBORSerializer::deserializeBundleHeader(inStream, header, payloadLength)) {
-        const UdpPeerEntry* peer = findPeer(header.destination.nodeNbr);
-        if (peer != nullptr) {
-            targetIp = peer->ip;
-            targetPort = peer->port;
-            targetDialect = (peer->dialect == UdpDialectType::DRAFT_04) ?
-                static_cast<IUdpDialect*>(&_draft04Dialect) :
-                static_cast<IUdpDialect*>(&_rfc7122Dialect);
+    // Resolve peer from explicit next-hop node first, falling back to BPv7 destination node
+    const UdpPeerEntry* peer = (destNode != 0) ? findPeer(destNode) : nullptr;
+    if (peer == nullptr) {
+        bpa::StorageInputStream inStream(*_storage, bundleHandle);
+        bpa::BundleHeader header;
+        size_t payloadLength = 0;
+        if (bpa::CBORSerializer::deserializeBundleHeader(inStream, header, payloadLength)) {
+            peer = findPeer(header.destination.nodeNbr);
         }
+    }
+    if (peer != nullptr) {
+        targetIp = peer->ip;
+        targetPort = peer->port;
+        targetDialect = (peer->dialect == UdpDialectType::DRAFT_04) ?
+            static_cast<IUdpDialect*>(&_draft04Dialect) :
+            static_cast<IUdpDialect*>(&_rfc7122Dialect);
     }
 
 #if defined(CONFIG_MUON_UDPCL_DEFAULT_PEER_IP)

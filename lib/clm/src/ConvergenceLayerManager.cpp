@@ -17,11 +17,44 @@ ConvergenceLayerManager::ConvergenceLayerManager(routing::IRoutingEngine* router
                                                  ggg::hal::IStorage* storage)
     : _adapterCount(0),
       _router(router),
-      _storage(storage)
+      _storage(storage),
+      _metaTable(nullptr)
 {
     for (size_t i = 0; i < MAX_ADAPTERS; ++i) {
         _adapters[i] = nullptr;
     }
+}
+
+void ConvergenceLayerManager::publishTxFailure(uint8_t linkId, ggg::hal::StorageHandle_t bundleHandle, uint8_t qos) {
+    IConvergenceLayer* adapter = getAdapter(linkId);
+    uint8_t rejectReason = adapter ? adapter->getLastTxRejectReason() : 0;
+    uint16_t rejectWaitSec = adapter ? adapter->getLastTxRejectWaitSec() : 0;
+
+    uint32_t packedInfo = 0;
+    if (rejectReason != 0) {
+        packedInfo = muon::events::packTxFailInfo(rejectReason, rejectWaitSec);
+        MUON_LOG_STR("[CLM] Adapter Link ID ");
+        MUON_LOG_U32(linkId);
+        MUON_LOG_STR(" rejected transmit (reason=");
+        MUON_LOG_U32(rejectReason);
+        MUON_LOG_STR(", waitSec=");
+        MUON_LOG_U32(rejectWaitSec);
+        MUON_LOG_LN("). Publishing TX_FAILURE.");
+    } else {
+        bool linkDown = (!adapter) || (adapter->requiresIpNetwork() && !adapter->isLinkAvailable());
+        packedInfo = linkDown ? muon::events::MUON_TX_FAIL_LINK_DOWN : muon::events::MUON_TX_FAIL_TRANSIENT;
+        MUON_LOG_STR("[CLM] ERROR: Adapter Link ID ");
+        MUON_LOG_U32(linkId);
+        MUON_LOG_LN(linkDown ? " IP link down! Publishing TX_FAILURE (LINK_DOWN)." : " rejected transmit()! Publishing TX_FAILURE.");
+    }
+
+    ggg::system::SystemEvent failEv = {};
+    failEv.type = muon::events::MUON_EVT_TX_FAILURE;
+    failEv.source = linkId;
+    failEv.priority = qos;
+    failEv.payload.u32[0] = bundleHandle;
+    failEv.payload.u32[1] = packedInfo;
+    ggg::system::SystemBus::getInstance().publish(failEv);
 }
 
 bool ConvergenceLayerManager::init() {
@@ -108,20 +141,11 @@ void ConvergenceLayerManager::onEvent(const ggg::system::SystemEvent& event) {
             MUON_LOG_STR("[CLM] Explicit route link specified: Link ID ");
             MUON_LOG_U32(linkId);
             MUON_LOG_LN("");
-            bool txOk = transmit(linkId, bundleHandle, qos);
+            const bpa::BundleMetadata* meta = (_metaTable != nullptr) ? _metaTable->find(bundleHandle) : nullptr;
+            uint32_t nextHop = (meta != nullptr && meta->explicitNextHopNode != 0) ? meta->explicitNextHopNode : (meta ? meta->destNode : 0);
+            bool txOk = transmit(linkId, bundleHandle, qos, nextHop);
             if (!txOk) {
-                IConvergenceLayer* adapter = getAdapter(linkId);
-                bool linkDown = (!adapter) || (adapter->requiresIpNetwork() && !adapter->isLinkAvailable());
-                MUON_LOG_STR("[CLM] ERROR: Adapter Link ID ");
-                MUON_LOG_U32(linkId);
-                MUON_LOG_LN(linkDown ? " link unavailable! Publishing TX_FAILURE (LINK_DOWN)." : " rejected transmit()! Publishing TX_FAILURE.");
-                ggg::system::SystemEvent failEv = {};
-                failEv.type = muon::events::MUON_EVT_TX_FAILURE;
-                failEv.source = linkId;
-                failEv.priority = qos;
-                failEv.payload.u32[0] = bundleHandle;
-                failEv.payload.u32[1] = linkDown ? muon::events::MUON_TX_FAIL_LINK_DOWN : muon::events::MUON_TX_FAIL_TRANSIENT;
-                ggg::system::SystemBus::getInstance().publish(failEv);
+                publishTxFailure(linkId, bundleHandle, qos);
             }
             return;
         }
@@ -145,8 +169,15 @@ void ConvergenceLayerManager::onEvent(const ggg::system::SystemEvent& event) {
                 MUON_LOG_U32(payloadLength);
                 MUON_LOG_LN(" B");
 
+                const bpa::BundleMetadata* meta = (_metaTable != nullptr) ? _metaTable->find(bundleHandle) : nullptr;
+                uint32_t routeTargetNode = (meta != nullptr && meta->explicitNextHopNode != 0)
+                    ? meta->explicitNextHopNode
+                    : header.destination.nodeNbr;
+
                 uint8_t targetLinkId = 0;
-                routing::RouteDecision decision = _router->evaluate(header, targetLinkId);
+                routing::RouteDecision decision = (meta != nullptr && meta->explicitNextHopNode != 0)
+                    ? _router->evaluateNode(routeTargetNode, targetLinkId)
+                    : _router->evaluate(header, targetLinkId);
 
                 if (decision == routing::RouteDecision::FORWARD_DIRECT) {
                     MUON_LOG_STR("[CLM] Dispatching bundle ");
@@ -155,20 +186,9 @@ void ConvergenceLayerManager::onEvent(const ggg::system::SystemEvent& event) {
                     MUON_LOG_U32(targetLinkId);
                     MUON_LOG_LN("...");
 
-                    bool txOk = transmit(targetLinkId, bundleHandle, qos, header.destination.nodeNbr);
+                    bool txOk = transmit(targetLinkId, bundleHandle, qos, routeTargetNode);
                     if (!txOk) {
-                        IConvergenceLayer* adapter = getAdapter(targetLinkId);
-                        bool linkDown = (!adapter) || (adapter->requiresIpNetwork() && !adapter->isLinkAvailable());
-                        MUON_LOG_STR("[CLM] ERROR: Adapter Link ID ");
-                        MUON_LOG_U32(targetLinkId);
-                        MUON_LOG_LN(linkDown ? " IP link down! Publishing TX_FAILURE (LINK_DOWN)." : " rejected transmit()! Publishing TX_FAILURE.");
-                        ggg::system::SystemEvent failEv = {};
-                        failEv.type = muon::events::MUON_EVT_TX_FAILURE;
-                        failEv.source = targetLinkId;
-                        failEv.priority = qos;
-                        failEv.payload.u32[0] = bundleHandle;
-                        failEv.payload.u32[1] = linkDown ? muon::events::MUON_TX_FAIL_LINK_DOWN : muon::events::MUON_TX_FAIL_TRANSIENT;
-                        ggg::system::SystemBus::getInstance().publish(failEv);
+                        publishTxFailure(targetLinkId, bundleHandle, qos);
                     }
                 } else if (decision == routing::RouteDecision::DELIVER_LOCAL) {
                     MUON_LOG_LN("[CLM] Routing indicated local delivery; bundle remains in local custody.");

@@ -33,12 +33,32 @@
 #include <muon/clm/ConvergenceLayerManager.h>
 #include <muon/routing/StaticRoutingEngine.h>
 
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
 #include <muon/lora/LoRaConvergenceLayer.h>
 #include <muon/lora/RadioLibLoRaModem.h>
+#endif
+#if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
 #include <muon/uartcobs/UartCobsConvergenceLayer.h>
+#endif
 
 #if defined(CONFIG_GGG_PLUGIN_BUTTON)
 #include <ggg/plugins/ButtonPlugin.h>
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_GPIO_LED)
+#include <ggg/plugins/GpioLedPlugin.h>
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_WS2812_LED)
+#include <ggg/plugins/Ws2812LedPlugin.h>
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_SERVO_MG90S)
+#include <ggg/plugins/ServoMg90sPlugin.h>
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_ACTUATOR_HUB)
+#include <muon/plugins/ActuatorHubPlugin.h>
 #endif
 
 #if defined(CONFIG_MUON_PLUGIN_RTC_DS3231)
@@ -179,9 +199,19 @@ static muon::plugins::RtcDs3231Plugin g_rtcPlugin(&g_rtcHal);
 static muon::bpa::ITimeProvider* g_timeProvider = &g_rtcPlugin;
 #else
 class ArduinoTimeProvider : public muon::bpa::ITimeProvider {
+private:
+    int32_t _offsetSec = 0;
+    bool _authoritative = false;
 public:
+    void setDtnTime(uint32_t dtnEpochSeconds) {
+        uint32_t up = static_cast<uint32_t>(millis() / 1000UL);
+        _offsetSec = static_cast<int32_t>(dtnEpochSeconds) - static_cast<int32_t>(up);
+        _authoritative = true;
+    }
+    bool isAuthoritative() const override { return _authoritative; }
     uint32_t getDtnTimestamp() const override {
-        return static_cast<uint32_t>(millis() / 1000);
+        int32_t t = static_cast<int32_t>(millis() / 1000UL) + _offsetSec;
+        return (t > 0) ? static_cast<uint32_t>(t) : 0;
     }
 };
 static ArduinoTimeProvider g_defaultTimeProvider;
@@ -245,6 +275,57 @@ static ggg::plugins::ButtonConfig g_buttonConfig = {
     .moduleId = 0x01
 };
 static ggg::plugins::ButtonPlugin g_buttonPlugin(g_buttonConfig);
+#if defined(CONFIG_GGG_BUTTON2_ENABLE)
+static ggg::plugins::ButtonConfig g_button2Config = {
+    .pin = static_cast<uint32_t>(CONFIG_GGG_BUTTON2_PIN),
+    .pullMode = ggg::plugins::ButtonPullMode::PULL_UP,
+    .activeLow = true,
+    .activeEdge = ggg::plugins::ButtonActiveEdge::EDGE_FALLING,
+    .sampleIntervalMs = 5,
+    .debounceThreshold = 6,
+    .eventId = CONFIG_GGG_BUTTON_EVENT_ID,
+    .eventCode = CONFIG_GGG_BUTTON2_EVENT_CODE,
+    .moduleId = 0x02
+};
+static ggg::plugins::ButtonPlugin g_button2Plugin(g_button2Config);
+#endif
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_GPIO_LED)
+static ggg::plugins::GpioLedPlugin g_gpioLedPlugin(nullptr,
+#if defined(CONFIG_GGG_GPIO_LED_ACTIVE_HIGH)
+    true
+#else
+    false
+#endif
+);
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_WS2812_LED)
+static ggg::plugins::Ws2812LedPlugin g_ws2812Plugin(
+    nullptr,
+    CONFIG_GGG_WS2812_PIN,
+    CONFIG_GGG_WS2812_DEFAULT_BRIGHTNESS
+);
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_SERVO_MG90S)
+static ggg::plugins::ServoMg90sPlugin g_servoPlugin(
+    nullptr,
+    CONFIG_GGG_SERVO_PIN,
+    CONFIG_GGG_SERVO_MIN_US,
+    CONFIG_GGG_SERVO_MAX_US,
+    CONFIG_GGG_SERVO_DEFAULT_ANGLE,
+    CONFIG_GGG_SERVO_AUTO_DETACH_MS
+);
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_ACTUATOR_HUB)
+static muon::plugins::ActuatorHubPlugin g_actuatorHubPlugin(
+    &g_storage,
+    &g_bundleAgent,
+    CONFIG_MUON_ACTUATOR_HUB_SERVICE_ID
+);
 #endif
 
 #if defined(CONFIG_MUON_PLUGIN_LED_ACTUATOR)
@@ -279,7 +360,11 @@ static ggg::plugins::StatusLedPlugin g_statusLedPlugin(
 
 #if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
 // Stream adapter for Serial1 (Hardware UART) or Serial (USB CDC)
+#if defined(CONFIG_MUON_UART_ARDUINO_USE_SERIAL1)
+static ArduinoStreamLink g_uartStream(Serial1);
+#else
 static ArduinoStreamLink g_uartStream(Serial);
+#endif
 static muon::uartcobs::UartCobsConvergenceLayer g_uartCl(
     CONFIG_MUON_UART_COBS_LINK_ID,
     &g_uartStream,
@@ -289,6 +374,7 @@ static muon::uartcobs::UartCobsConvergenceLayer g_uartCl(
 );
 #endif
 
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
 // LoRa Modem (Adafruit Feather M0: CS=8, DIO0=3, RST=4)
 static muon::lora::RadioLibLoRaModem g_loraModem(
     CONFIG_MUON_LORA_PIN_CS,
@@ -326,6 +412,7 @@ static volatile bool g_loraInterruptPending = false;
 static void loraDio0ISR() {
     g_loraInterruptPending = true;
 }
+#endif
 
 static uint32_t getArduinoMillis() {
     return millis();
@@ -386,6 +473,7 @@ static void ClmTickTask(void *pvParameters) {
     uint16_t secondCounter = 0;
 
     while (true) {
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
         bool irq = false;
         taskENTER_CRITICAL();
         if (g_loraInterruptPending) {
@@ -397,6 +485,7 @@ static void ClmTickTask(void *pvParameters) {
         if (irq || digitalRead(CONFIG_MUON_LORA_PIN_DIO0) == HIGH) {
             g_loraModem.handleInterrupt();
         }
+#endif
 
         // Framework plugin ticking: all registered plugins requiring periodic polling are ticked
         ggg::core::PluginRegistry::getInstance().tickAll();
@@ -439,14 +528,16 @@ void setup() {
 
     // Deselect all SPI Chip Select pins BEFORE initializing any peripheral
     // to prevent bus contention on MISO between SX1276 and SPI Flash
+#if defined(CONFIG_MUON_LORA_CL_ENABLED) && defined(CONFIG_MUON_LORA_PIN_CS)
     pinMode(CONFIG_MUON_LORA_PIN_CS, OUTPUT);
     digitalWrite(CONFIG_MUON_LORA_PIN_CS, HIGH);
+#endif
 #if defined(CONFIG_GGG_SPIFLASH_CS_PIN)
     pinMode(CONFIG_GGG_SPIFLASH_CS_PIN, OUTPUT);
     digitalWrite(CONFIG_GGG_SPIFLASH_CS_PIN, HIGH);
 #endif
 
-#if defined(CONFIG_MUON_DEBUG_USE_SERIAL1)
+#if defined(CONFIG_MUON_DEBUG_USE_SERIAL1) || defined(CONFIG_MUON_UART_ARDUINO_USE_SERIAL1)
     Serial1.begin(115200);
 #endif
 
@@ -562,6 +653,7 @@ void setup() {
 #endif
 
 #if defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
+    g_bmePlugin.setControlEndpoint(CONFIG_MUON_BME280_CONTROL_SERVICE_ID, &g_storage);
     if (g_bmePlugin.begin()) {
         ggg::core::PluginRegistry::getInstance().registerPlugin(&g_bmePlugin);
         if (g_bmePlugin.isSensorDetected()) {
@@ -575,7 +667,48 @@ void setup() {
 #if defined(CONFIG_GGG_PLUGIN_BUTTON)
     if (g_buttonPlugin.begin()) {
         ggg::core::PluginRegistry::getInstance().registerPlugin(&g_buttonPlugin);
-        MUON_LOGLN(F("[Button] Pushbutton plugin active on Pin 5 (active-low pullup)."));
+        MUON_LOGLN(F("[Button] Pushbutton 1 plugin active (active-low pullup)."));
+    }
+#if defined(CONFIG_GGG_BUTTON2_ENABLE)
+    if (g_button2Plugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_button2Plugin);
+        MUON_LOGLN(F("[Button] Pushbutton 2 plugin active (dual-path trigger)."));
+    }
+#endif
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_GPIO_LED)
+    g_gpioLedPlugin.configureChannel(0, CONFIG_GGG_GPIO_LED_CH0_PIN, false);
+#if defined(CONFIG_GGG_GPIO_LED_CH1_PIN)
+    g_gpioLedPlugin.configureChannel(1, CONFIG_GGG_GPIO_LED_CH1_PIN, false);
+#endif
+#if defined(CONFIG_GGG_GPIO_LED_CH2_PIN)
+    g_gpioLedPlugin.configureChannel(2, CONFIG_GGG_GPIO_LED_CH2_PIN, false);
+#endif
+    if (g_gpioLedPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_gpioLedPlugin);
+        MUON_LOGLN(F("[GPIO-LED] Multi-channel LED plugin registered."));
+    }
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_WS2812_LED)
+    if (g_ws2812Plugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_ws2812Plugin);
+        MUON_LOGLN(F("[WS2812] Addressable RGB LED plugin registered."));
+    }
+#endif
+
+#if defined(CONFIG_GGG_PLUGIN_SERVO_MG90S)
+    if (g_servoPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_servoPlugin);
+        MUON_LOGLN(F("[Servo] MG90S PWM actuator plugin registered."));
+    }
+#endif
+
+#if defined(CONFIG_MUON_PLUGIN_ACTUATOR_HUB)
+    if (g_actuatorHubPlugin.begin()) {
+        ggg::core::PluginRegistry::getInstance().registerPlugin(&g_actuatorHubPlugin);
+        MUON_LOGLN(F("[ActuatorHub] Service 2 actuator hub registered."));
     }
 #endif
 
@@ -625,16 +758,35 @@ void setup() {
     g_bundleAgent.init(g_router.getLocalEndpoint());
 
     // 3. Register Convergence Layers
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
     g_loraCl.setTimeProvider(getArduinoMillis);
+#endif
 #if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
     g_uartCl.setTimeProvider(getArduinoMillis);
+#if defined(CONFIG_MUON_UART_COBS_SYNC_RESPONDER)
+    g_uartCl.setSyncRole(muon::uartcobs::UartSyncRole::RESPONDER);
+#elif defined(CONFIG_MUON_UART_COBS_TIME_SYNC_ENABLED)
+    g_uartCl.setSyncRole(muon::uartcobs::UartSyncRole::REQUESTER);
 #endif
+#if defined(CONFIG_MUON_UART_COBS_REQUIRE_SYNC_FOR_TX)
+    g_uartCl.setRequireSyncForTx(true);
+#endif
+#if !defined(CONFIG_MUON_PLUGIN_RTC_DS3231)
+    g_uartCl.setTimeSyncCallback([](uint32_t dtnEpochSeconds) {
+        g_defaultTimeProvider.setDtnTime(dtnEpochSeconds);
+    });
+#endif
+#endif
+    g_clm.setMetadataTable(&g_bundleAgent.getMetadataTable());
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
     g_clm.registerAdapter(&g_loraCl);
+#endif
 #if defined(CONFIG_MUON_UART_COBS_CL_ENABLED)
     g_clm.registerAdapter(&g_uartCl);
 #endif
     g_clm.init();
 
+#if defined(CONFIG_MUON_LORA_CL_ENABLED)
     // 4. Initialise Hardware Modem
     if (g_loraCl.begin()) {
         MUON_LOGLN(F("[LoRa] SX1276 initialized successfully."));
@@ -648,6 +800,7 @@ void setup() {
     // Attach DIO0 interrupt AFTER modem begin (modem begin calls pinMode which resets PMUXEN on SAMD21)
     pinMode(CONFIG_MUON_LORA_PIN_DIO0, INPUT);
     attachInterrupt(digitalPinToInterrupt(CONFIG_MUON_LORA_PIN_DIO0), loraDio0ISR, RISING);
+#endif
 
     // 5. Create FreeRTOS Tasks
     xTaskCreate(

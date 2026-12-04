@@ -93,6 +93,46 @@ public:
         return _currentBudgetMs;
     }
 
+    /**
+     * @brief Computes minimum milliseconds to wait before requiredToaMs fits in budget.
+     * Returns 0 if already transmittable, or 0xFFFFFFFF if requiredToaMs > MAX_CAPACITY_MS.
+     */
+    uint32_t computeMinWaitMs(uint32_t requiredToaMs) const {
+        if (requiredToaMs > MAX_CAPACITY_MS) {
+            return 0xFFFFFFFFUL;
+        }
+        if (_currentBudgetMs >= requiredToaMs) {
+            return 0;
+        }
+        uint32_t deficitTokensMs = requiredToaMs - _currentBudgetMs;
+        uint32_t totalWaitMs = deficitTokensMs * REPLENISH_INTERVAL_MS;
+        if (_accumulatedFractionMs < totalWaitMs) {
+            totalWaitMs -= _accumulatedFractionMs;
+        } else {
+            totalWaitMs = 1;
+        }
+        return totalWaitMs;
+    }
+
+    /**
+     * @brief Computes minimum whole seconds (ceiling, min 1s) needed to replenish requiredToaMs.
+     * Returns 0 if already transmittable, or 0xFFFF if requiredToaMs > MAX_CAPACITY_MS.
+     */
+    uint16_t computeMinWaitSec(uint32_t requiredToaMs) const {
+        uint32_t waitMs = computeMinWaitMs(requiredToaMs);
+        if (waitMs == 0) {
+            return 0;
+        }
+        if (waitMs == 0xFFFFFFFFUL) {
+            return 0xFFFFU;
+        }
+        uint32_t waitSec = (waitMs + 999UL) / 1000UL;
+        if (waitSec == 0) {
+            waitSec = 1;
+        }
+        return (waitSec >= 0xFFFFUL) ? 0xFFFEU : static_cast<uint16_t>(waitSec);
+    }
+
     static uint32_t calculateAnalyticalToAMs(const LoRaConfig& config, size_t payloadBytes) {
         // Symbol duration in milliseconds: Tsym = (2^SF) / BW_kHz
         double tSymMs = (double)(1UL << config.spreadingFactor) / config.bandwidthKHz;

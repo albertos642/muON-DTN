@@ -19,7 +19,7 @@
 #include "autoconf.h"
 #endif
 
-#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
+#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE) && defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_BME280.h>
@@ -58,6 +58,10 @@
 #define CONFIG_MUON_BME280_PAYLOAD_TEMPLATE "{\"ts\":{TS},\"temp\":{T},\"press\":{P},\"humid\":{H},\"loc\":\"muON-DTN Edge\"}"
 #endif
 
+#ifndef CONFIG_MUON_BME280_CONTROL_SERVICE_ID
+#define CONFIG_MUON_BME280_CONTROL_SERVICE_ID 4
+#endif
+
 #define MUON_BME280_MAX_MAPPINGS 4
 
 namespace muon {
@@ -69,6 +73,7 @@ struct Bme280DestinationMapping {
     uint32_t destService;
     uint8_t  priority;
     uint32_t lifetimeSec;
+    uint32_t explicitNextHopNode;
     bool     active;
 };
 
@@ -122,7 +127,7 @@ private:
     bool   _isInitialized;
 };
 
-#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE)
+#if defined(ARDUINO) && !defined(TARGET_NATIVE) && !defined(GGG_TARGET_NATIVE) && defined(CONFIG_MUON_PLUGIN_SENSOR_BME280)
 
 /**
  * @brief Hardware implementation using Adafruit_BME280 library in low-power Forced Mode.
@@ -183,12 +188,13 @@ public:
                  const char* payloadTemplate = CONFIG_MUON_BME280_PAYLOAD_TEMPLATE,
                  muon::bpa::ITimeProvider* timeProvider = nullptr);
 
-    virtual ~Bme280Plugin() override = default;
+    virtual ~Bme280Plugin() override { end(); }
 
     /**
      * @brief Initialises sensor hardware and subscribes to the SystemBus.
      */
     bool begin() override;
+    void end();
 
     /**
      * @brief SystemBus listener callback that reacts to the configured trigger event.
@@ -206,13 +212,21 @@ public:
     /**
      * @brief Manually triggers a telemetry read and DTN bundle transmission to explicit destination.
      */
-    bool readAndSendTo(uint32_t destNode, uint32_t destService, uint8_t priority = 1, uint32_t lifetimeSec = 3600);
+    bool readAndSendTo(uint32_t destNode, uint32_t destService, uint8_t priority = 1, uint32_t lifetimeSec = 3600, uint32_t explicitNextHopNode = 0);
 
     /**
      * @brief Registers a tabular trigger-to-destination mapping.
      */
-    bool addDestinationMapping(uint32_t triggerCode, uint32_t destNode, uint32_t destService, uint8_t priority = 1, uint32_t lifetimeSec = 3600);
+    bool addDestinationMapping(uint32_t triggerCode, uint32_t destNode, uint32_t destService, uint8_t priority = 1, uint32_t lifetimeSec = 3600, uint32_t explicitNextHopNode = 0);
     void clearMappings();
+
+    /**
+     * @brief Configures BPv7 remote capture command endpoint (default Service 4).
+     */
+    void setControlEndpoint(uint32_t serviceId, ggg::hal::IStorage* storage) {
+        _controlServiceId = serviceId;
+        _storage = storage;
+    }
 
     /**
      * @brief Sets time provider to obtain DTN/system timestamps.
@@ -258,6 +272,7 @@ public:
     }
 
     size_t getTransmittedCount() const { return _transmittedCount; }
+    uint32_t getRemoteCaptureCount() const { return _remoteCaptureCount; }
     bool isInitialized() const { return _isInitialized; }
     bool isSensorDetected() const { return _sensorDetected; }
 
@@ -265,6 +280,7 @@ private:
     IBme280Driver*            _driver;
     muon::bpa::BundleAgent*   _bpa;
     muon::bpa::ITimeProvider* _timeProvider;
+    ggg::hal::IStorage*       _storage;
     uint8_t                   _i2cAddress;
     uint16_t                  _triggerEventId;
     uint32_t                  _triggerCode;
@@ -272,10 +288,12 @@ private:
     uint32_t                  _destService;
     uint8_t                   _priority;
     uint32_t                  _lifetimeSec;
+    uint32_t                  _controlServiceId;
     Bme280DestinationMapping  _mappings[MUON_BME280_MAX_MAPPINGS];
     size_t                    _mappingCount;
     char                      _payloadTemplate[128];
     size_t                    _transmittedCount;
+    uint32_t                  _remoteCaptureCount;
     bool                      _isInitialized;
     bool                      _sensorDetected;
 };

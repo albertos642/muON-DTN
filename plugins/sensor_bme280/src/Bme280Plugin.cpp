@@ -9,11 +9,61 @@
 
 #include "muon/plugins/Bme280Plugin.h"
 #include "muon/common/Logger.h"
+#include <muon/bpa/MuonEvents.h>
+#include <muon/bpa/StorageStream.h>
+#include <muon/bpa/CBORSerializer.h>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 
 namespace muon {
 namespace plugins {
+
+namespace {
+
+bool bmeExtractJsonStr(const char* json, const char* key, char* out, size_t outSize) {
+    if (!json || !key || !out || outSize == 0) return false;
+    char pat[24];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':') {
+        if (*p == ':') { p++; break; }
+        p++;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return false;
+    p++;
+    size_t idx = 0;
+    while (*p != '\0' && *p != '"' && idx + 1 < outSize) {
+        out[idx++] = *p++;
+    }
+    out[idx] = '\0';
+    return idx > 0;
+}
+
+bool bmeExtractJsonU32(const char* json, const char* key, uint32_t& outVal) {
+    if (!json || !key) return false;
+    char pat[24];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':') {
+        if (*p == ':') { p++; break; }
+        p++;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p < '0' || *p > '9') return false;
+    char* endPtr = nullptr;
+    unsigned long v = strtoul(p, &endPtr, 10);
+    if (endPtr == p) return false;
+    outVal = static_cast<uint32_t>(v);
+    return true;
+}
+
+} // namespace
 
 Bme280Plugin::Bme280Plugin(IBme280Driver* driver,
                            muon::bpa::BundleAgent* bpa,
@@ -29,6 +79,7 @@ Bme280Plugin::Bme280Plugin(IBme280Driver* driver,
     : _driver(driver),
       _bpa(bpa),
       _timeProvider(timeProvider),
+      _storage(bpa ? nullptr : nullptr),
       _i2cAddress(i2cAddress),
       _triggerEventId(triggerEventId),
       _triggerCode(triggerCode),
@@ -36,19 +87,31 @@ Bme280Plugin::Bme280Plugin(IBme280Driver* driver,
       _destService(destService),
       _priority(priority),
       _lifetimeSec(lifetimeSec),
+      _controlServiceId(CONFIG_MUON_BME280_CONTROL_SERVICE_ID),
       _mappingCount(0),
       _transmittedCount(0),
+      _remoteCaptureCount(0),
       _isInitialized(false),
       _sensorDetected(false)
 {
     clearMappings();
     setPayloadTemplate(payloadTemplate);
-    addDestinationMapping(triggerCode, destNode, destService, priority, lifetimeSec);
+#if defined(CONFIG_MUON_BME280_DEFAULT_NEXT_HOP)
+    uint32_t defaultNextHop = static_cast<uint32_t>(CONFIG_MUON_BME280_DEFAULT_NEXT_HOP);
+#else
+    uint32_t defaultNextHop = 0;
+#endif
+    addDestinationMapping(triggerCode, destNode, destService, priority, lifetimeSec, defaultNextHop);
 #if defined(CONFIG_MUON_BME280_DEST2_ENABLE)
+#if defined(CONFIG_MUON_BME280_DEST2_NEXT_HOP)
+    uint32_t dest2NextHop = static_cast<uint32_t>(CONFIG_MUON_BME280_DEST2_NEXT_HOP);
+#else
+    uint32_t dest2NextHop = 0;
+#endif
     addDestinationMapping(CONFIG_MUON_BME280_DEST2_TRIGGER_CODE,
                           CONFIG_MUON_BME280_DEST2_NODE,
                           CONFIG_MUON_BME280_DEST2_SERVICE,
-                          priority, lifetimeSec);
+                          priority, lifetimeSec, dest2NextHop);
 #endif
 }
 
@@ -59,12 +122,13 @@ void Bme280Plugin::clearMappings() {
         _mappings[i].destService = 0;
         _mappings[i].priority = 1;
         _mappings[i].lifetimeSec = 3600;
+        _mappings[i].explicitNextHopNode = 0;
         _mappings[i].active = false;
     }
     _mappingCount = 0;
 }
 
-bool Bme280Plugin::addDestinationMapping(uint32_t triggerCode, uint32_t destNode, uint32_t destService, uint8_t priority, uint32_t lifetimeSec) {
+bool Bme280Plugin::addDestinationMapping(uint32_t triggerCode, uint32_t destNode, uint32_t destService, uint8_t priority, uint32_t lifetimeSec, uint32_t explicitNextHopNode) {
     if (_mappingCount >= MUON_BME280_MAX_MAPPINGS) {
         return false;
     }
@@ -74,6 +138,7 @@ bool Bme280Plugin::addDestinationMapping(uint32_t triggerCode, uint32_t destNode
             _mappings[i].destService = destService;
             _mappings[i].priority = priority;
             _mappings[i].lifetimeSec = lifetimeSec;
+            _mappings[i].explicitNextHopNode = explicitNextHopNode;
             return true;
         }
     }
@@ -82,6 +147,7 @@ bool Bme280Plugin::addDestinationMapping(uint32_t triggerCode, uint32_t destNode
     _mappings[_mappingCount].destService = destService;
     _mappings[_mappingCount].priority = priority;
     _mappings[_mappingCount].lifetimeSec = lifetimeSec;
+    _mappings[_mappingCount].explicitNextHopNode = explicitNextHopNode;
     _mappings[_mappingCount].active = true;
     _mappingCount++;
     return true;
@@ -169,6 +235,13 @@ bool Bme280Plugin::begin() {
     return ggg::system::SystemBus::getInstance().subscribe(this);
 }
 
+void Bme280Plugin::end() {
+    if (_isInitialized) {
+        ggg::system::SystemBus::getInstance().unsubscribe(this);
+        _isInitialized = false;
+    }
+}
+
 void Bme280Plugin::onEvent(const ggg::system::SystemEvent& event) {
     if (!_isInitialized) {
         return;
@@ -183,7 +256,8 @@ void Bme280Plugin::onEvent(const ggg::system::SystemEvent& event) {
                 readAndSendTo(_mappings[i].destNode,
                               _mappings[i].destService,
                               _mappings[i].priority,
-                              _mappings[i].lifetimeSec);
+                              _mappings[i].lifetimeSec,
+                              _mappings[i].explicitNextHopNode);
                 return;
             }
         }
@@ -192,14 +266,85 @@ void Bme280Plugin::onEvent(const ggg::system::SystemEvent& event) {
         if (_triggerCode == 0 || code == _triggerCode) {
             readAndSend();
         }
+    } else if (event.type == muon::events::MUON_EVT_BUNDLE_DELIVERED &&
+               event.payload.u32[1] == _controlServiceId &&
+               _storage != nullptr)
+    {
+        ggg::hal::StorageHandle_t handle = static_cast<ggg::hal::StorageHandle_t>(event.payload.u32[0]);
+        if (handle != GGG_INVALID_HANDLE) {
+            char cmdBuf[160] = {0};
+            bool decoded = false;
+            muon::bpa::StorageInputStream inStream(*_storage, handle);
+            muon::bpa::BundleHeader hdr;
+            size_t payloadLen = 0;
+
+            if (muon::bpa::CBORSerializer::deserializeBundleHeader(inStream, hdr, payloadLen)) {
+                size_t toRead = (payloadLen < sizeof(cmdBuf) - 1) ? payloadLen : (sizeof(cmdBuf) - 1);
+                size_t n = inStream.readBytes(reinterpret_cast<uint8_t*>(cmdBuf), toRead);
+                cmdBuf[n] = '\0';
+                decoded = true;
+            } else {
+                size_t sz = _storage->getSize(handle);
+                if (sz > 0) {
+                    size_t toRead = (sz < sizeof(cmdBuf) - 1) ? sz : (sizeof(cmdBuf) - 1);
+                    size_t n = _storage->readData(handle, 0, reinterpret_cast<uint8_t*>(cmdBuf), toRead);
+                    cmdBuf[n] = '\0';
+                    decoded = (n > 0);
+                }
+            }
+
+            if (decoded) {
+                char typeStr[16] = {0};
+                if (bmeExtractJsonStr(cmdBuf, "t", typeStr, sizeof(typeStr)) &&
+                    strcmp(typeStr, "cap") == 0)
+                {
+                    uint32_t targetNode = _destNode;
+                    uint32_t targetSvc = _destService;
+                    uint32_t nextHop = 0;
+
+                    char destTag[20] = {0};
+                    if (bmeExtractJsonStr(cmdBuf, "d", destTag, sizeof(destTag))) {
+                        if (strcmp(destTag, "ipnsig") == 0) {
+                            targetNode = 268484800UL;
+                            targetSvc = 6;
+                        } else if (strcmp(destTag, "portal") == 0 || strcmp(destTag, "bscope") == 0 || strcmp(destTag, "bundlescope") == 0) {
+                            targetNode = 268500007UL;
+                            targetSvc = 1;
+                        }
+                    }
+
+                    char pathTag[20] = {0};
+                    if (bmeExtractJsonStr(cmdBuf, "p", pathTag, sizeof(pathTag))) {
+                        if (strcmp(pathTag, "nodeb") == 0 || strcmp(pathTag, "nodeb_c") == 0) {
+                            nextHop = 268500003UL;
+                        } else if (strcmp(pathTag, "sg1") == 0) {
+                            nextHop = 268500004UL;
+                        }
+                    }
+
+                    // Explicit numeric overrides if provided
+                    bmeExtractJsonU32(cmdBuf, "n", targetNode);
+                    bmeExtractJsonU32(cmdBuf, "s", targetSvc);
+                    bmeExtractJsonU32(cmdBuf, "nh", nextHop);
+
+                    if (readAndSendTo(targetNode, targetSvc, _priority, _lifetimeSec, nextHop)) {
+                        _remoteCaptureCount++;
+                    }
+                }
+            }
+
+            if (_bpa != nullptr) {
+                _bpa->consumeDeliveredBundle(handle);
+            }
+        }
     }
 }
 
 bool Bme280Plugin::readAndSend() {
-    return readAndSendTo(_destNode, _destService, _priority, _lifetimeSec);
+    return readAndSendTo(_destNode, _destService, _priority, _lifetimeSec, 0);
 }
 
-bool Bme280Plugin::readAndSendTo(uint32_t destNode, uint32_t destService, uint8_t priority, uint32_t lifetimeSec) {
+bool Bme280Plugin::readAndSendTo(uint32_t destNode, uint32_t destService, uint8_t priority, uint32_t lifetimeSec, uint32_t explicitNextHopNode) {
     if (!_isInitialized) {
         return false;
     }
@@ -260,7 +405,8 @@ bool Bme280Plugin::readAndSendTo(uint32_t destNode, uint32_t destService, uint8_
                                  reinterpret_cast<const uint8_t*>(payloadBuf), 
                                  len, 
                                  priority, 
-                                 lifetimeSec);
+                                 lifetimeSec,
+                                 explicitNextHopNode);
     } else {
         // Decoupled submission via SystemBus
         events::AppDataSubmission sub = {};
@@ -270,6 +416,7 @@ bool Bme280Plugin::readAndSendTo(uint32_t destNode, uint32_t destService, uint8_
         sub.destService = destService;
         sub.priority = priority;
         sub.lifetimeSec = lifetimeSec;
+        sub.explicitNextHopNode = explicitNextHopNode;
 
         ggg::system::SystemEvent submitEv = {};
         submitEv.type = muon::events::MUON_EVT_APP_DATA_SUBMIT;

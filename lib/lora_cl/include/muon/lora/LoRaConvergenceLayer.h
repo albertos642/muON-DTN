@@ -36,6 +36,12 @@ struct NodeModulationProfile {
     uint8_t  cr;
 };
 
+struct LoRaPeerAddrEntry {
+    uint32_t nodeNbr;
+    uint16_t loraAddr;
+    bool     active;
+};
+
 class LoRaConvergenceLayer : public clm::IConvergenceLayer, public IModemCallback {
 public:
     enum class TxState {
@@ -78,8 +84,17 @@ private:
     uint16_t _txCurrentSegment;
     uint8_t _txQos;
     uint8_t _txSessionId;
+    uint32_t _txDestNode;
     uint32_t _txAckStartTimeMs;
     uint32_t _txSegmentStartTimeMs;
+    uint8_t  _lastRejectReason;
+    uint16_t _lastRejectWaitSec;
+
+    // LoRaCLv2 Physical Addressing
+    uint16_t _localLoRaAddr;
+    static constexpr size_t MAX_PEER_ADDRS = 8;
+    LoRaPeerAddrEntry _peerAddrs[MAX_PEER_ADDRS];
+    size_t _peerAddrCount;
 
     // Modulation Profile Table (Orthogonal channels)
     static constexpr size_t MAX_MOD_PROFILES = 4;
@@ -100,7 +115,7 @@ private:
     // Pending control frame flag (e.g. ACK/REFUSE in transmission)
     bool     _sendingControlFrame;
     uint32_t _controlFrameStartTimeMs;
-    uint8_t  _ctrlBuffer[4];
+    uint8_t  _ctrlBuffer[6];
     ggg::hal::StorageHandle_t _pendingRxBundleHandle;
 
     // ACK Backoff / Jitter to prevent packet collision
@@ -115,6 +130,7 @@ private:
 
     uint32_t getNowMs();
     void sendNextSegment();
+    void sendControlFrameNow(uint8_t type, uint8_t sc, uint8_t sessionId, uint8_t reasonCode = 0);
     void sendAck(uint8_t sessionId);
     void sendRefuse(uint8_t sessionId, uint8_t reasonCode, uint8_t sc);
     void sendReject(uint8_t sessionId, uint8_t reasonCode);
@@ -129,6 +145,11 @@ public:
                          uint32_t ackTimeoutMs = 3000);
 
     bool begin();
+
+    void setLocalAddress(uint16_t addr) { _localLoRaAddr = addr; }
+    uint16_t getLocalAddress() const { return _localLoRaAddr; }
+    bool addPeerAddress(uint32_t nodeNbr, uint16_t loraAddr);
+    uint16_t resolvePeerAddress(uint32_t destNode) const;
 
     bool addModulationProfile(uint32_t destNode, float freqMHz, uint8_t sf, float bwKHz, uint8_t cr);
     const NodeModulationProfile* findModulationProfile(uint32_t destNode) const;
@@ -157,6 +178,8 @@ public:
     // IConvergenceLayer interface
     uint8_t getLinkId() const override;
     bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
+    uint8_t getLastTxRejectReason() const override { return _lastRejectReason; }
+    uint16_t getLastTxRejectWaitSec() const override { return _lastRejectWaitSec; }
     void tick() override;
 
     // IModemCallback interface

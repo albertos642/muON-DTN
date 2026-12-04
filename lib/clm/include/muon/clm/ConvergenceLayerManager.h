@@ -21,6 +21,7 @@
 #include <muon/clm/IConvergenceLayer.h>
 #include <muon/bpa/MuonEvents.h>
 #include <muon/bpa/BundleTypes.h>
+#include <muon/bpa/BundleMetadataTable.h>
 #include <muon/bpa/StorageStream.h>
 #include <muon/bpa/CBORSerializer.h>
 #include <muon/routing/IRoutingEngine.h>
@@ -53,6 +54,9 @@ private:
 
     routing::IRoutingEngine* _router;
     ggg::hal::IStorage* _storage;
+    const bpa::BundleMetadataTable* _metaTable;
+
+    void publishTxFailure(uint8_t linkId, ggg::hal::StorageHandle_t bundleHandle, uint8_t qos);
 
 public:
     ConvergenceLayerManager(routing::IRoutingEngine* router = nullptr,
@@ -107,6 +111,7 @@ public:
 
     void setRoutingEngine(routing::IRoutingEngine* router) { _router = router; }
     void setStorage(ggg::hal::IStorage* storage) { _storage = storage; }
+    void setMetadataTable(const bpa::BundleMetadataTable* metaTable) { _metaTable = metaTable; }
 };
 
 } // namespace clm

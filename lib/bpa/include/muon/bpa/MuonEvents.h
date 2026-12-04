@@ -65,8 +65,22 @@ constexpr ggg::system::EventId_t MUON_EVT_NET_UP           = 0x100B;
 constexpr ggg::system::EventId_t MUON_EVT_NET_DOWN         = 0x100C;
 
 // Reason codes carried in MUON_EVT_TX_FAILURE payload.u32[1]
+// Bits [15:0] = Fail reason code, Bits [31:16] = Minimum wait seconds hint (when TOA_EXHAUSTED)
 constexpr uint32_t MUON_TX_FAIL_TRANSIENT                  = 0;
 constexpr uint32_t MUON_TX_FAIL_LINK_DOWN                  = 1;
+constexpr uint32_t MUON_TX_FAIL_TOA_EXHAUSTED              = 2;
+
+inline uint32_t packTxFailInfo(uint16_t reason, uint16_t minWaitSec) {
+    return static_cast<uint32_t>(reason) | (static_cast<uint32_t>(minWaitSec) << 16);
+}
+
+inline uint16_t unpackTxFailReason(uint32_t packed) {
+    return static_cast<uint16_t>(packed & 0xFFFFU);
+}
+
+inline uint16_t unpackTxFailWaitSec(uint32_t packed) {
+    return static_cast<uint16_t>((packed >> 16) & 0xFFFFU);
+}
 
 struct AppDataSubmission {
     const uint8_t* payloadData;
@@ -75,6 +89,7 @@ struct AppDataSubmission {
     uint32_t destService;
     uint8_t priority;
     uint32_t lifetimeSec;
+    uint32_t explicitNextHopNode = 0; // 0 = route by destNode; non-zero = override RF next-hop
 };
 
 } // namespace events

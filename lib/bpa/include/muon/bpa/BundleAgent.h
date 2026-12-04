@@ -72,12 +72,22 @@ struct RetryConfig {
     bool eventDrivenIpGating;
 };
 
+struct LinkToaGate {
+    bool     active;
+    uint32_t gateUntilSec;
+    uint16_t blockedMinSizeBytes;
+    uint8_t  blockedPriority;
+};
+
 /**
  * @brief Central DTN Bundle Protocol Agent (BPA) for muON.
  * Manages bundle lifecycle, store-and-forward operations, routing interaction,
  * and custody without whole-bundle RAM buffering (Zero-Malloc stream-to-storage).
  */
 class BundleAgent : public ggg::system::IEventListener {
+public:
+    static constexpr size_t MAX_TRACKED_LINKS = 8;
+
 private:
     ggg::hal::IStorage* _storage;
     ITimeProvider* _timeProvider;
@@ -88,6 +98,7 @@ private:
     BundleMetadataTable _metaTable;
     RetryConfig _retryConfig;
     uint32_t _prngState;
+    LinkToaGate _toaGates[MAX_TRACKED_LINKS];
 
     // Event handlers
     void handleRxReady(ggg::hal::StorageHandle_t bundleHandle);
@@ -95,6 +106,7 @@ private:
     void handleTxFailure(ggg::hal::StorageHandle_t sessionHandle, uint8_t linkId, uint32_t failReason);
     void handleNetUp();
     uint32_t nextRandomU32();
+    bool isEntryBlockedByToaGate(const BundleMetadata* entry, uint32_t now) const;
 
 public:
     BundleAgent(ggg::hal::IStorage* storage,
@@ -128,7 +140,8 @@ public:
                        const uint8_t* payloadData,
                        size_t length,
                        uint8_t priority,
-                       uint32_t lifetimeSec);
+                       uint32_t lifetimeSec,
+                       uint32_t explicitNextHopNode = 0);
 
     /**
      * @brief API for local application plugins when payload is already present in an IStorage record.
@@ -136,7 +149,8 @@ public:
     bool sendLocalDataFromStorage(const IpnEndpointId& destination,
                                   ggg::hal::StorageHandle_t payloadHandle,
                                   uint8_t priority,
-                                  uint32_t lifetimeSec);
+                                  uint32_t lifetimeSec,
+                                  uint32_t explicitNextHopNode = 0);
 
     /**
      * @brief Periodic maintenance tick (purges expired bundles, checks retries).
@@ -150,12 +164,16 @@ public:
     void consumeDeliveredBundle(ggg::hal::StorageHandle_t handle);
 
     const IpnEndpointId& getLocalEid() const { return _localEid; }
+    const ITimeProvider* getTimeProvider() const { return _timeProvider; }
     BundleMetadataTable& getMetadataTable() { return _metaTable; }
     const BundleMetadataTable& getMetadataTable() const { return _metaTable; }
 
     void setRetryConfig(const RetryConfig& cfg) { _retryConfig = cfg; }
     const RetryConfig& getRetryConfig() const { return _retryConfig; }
     uint32_t computeBackoffSec(uint8_t retryCount);
+    const LinkToaGate* getLinkToaGate(uint8_t linkId) const {
+        return (linkId < MAX_TRACKED_LINKS) ? &_toaGates[linkId] : nullptr;
+    }
 };
 
 } // namespace bpa

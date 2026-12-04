@@ -23,6 +23,8 @@
 #include <muon/bpa/BundleAgent.h>
 #include <muon/bpa/IRoutingEngine.h>
 #include <muon/bpa/ITimeProvider.h>
+#include <muon/clm/ConvergenceLayerManager.h>
+#include <muon/routing/StaticRoutingEngine.h>
 
 using namespace muon::bpa;
 using namespace muon::events;
@@ -269,9 +271,9 @@ void test_bundle_metadata_table_lifecycle(void) {
     TEST_ASSERT_EQUAL_size_t(0, table.count());
     TEST_ASSERT_EQUAL_size_t(BundleMetadataTable::MAX_ENTRIES, table.capacity());
 
-    BundleMetadata m1 = { 101, 2, 1, 1500, 1, 0, 0 };
-    BundleMetadata m2 = { 102, 3, 1, 1200, 2, 0, 0 };
-    BundleMetadata m3 = { 103, 4, 1, 1800, 0, 0, 0 };
+    BundleMetadata m1 = { 101, 2, 1, 1500, 1, 0, 0, 0, 0, 0, 0, 0 };
+    BundleMetadata m2 = { 102, 3, 1, 1200, 2, 0, 0, 0, 0, 0, 0, 0 };
+    BundleMetadata m3 = { 103, 4, 1, 1800, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     TEST_ASSERT_TRUE(table.add(m1));
     TEST_ASSERT_TRUE(table.add(m2));
@@ -722,6 +724,153 @@ void test_metadata_purge_sntp_epoch_transition(void) {
     TEST_ASSERT_TRUE(survived->expirationTime >= 848735000UL);
 }
 
+void test_bpa_explicit_next_hop_dual_path_routing(void) {
+    ggg::system::SystemBus& bus = ggg::system::SystemBus::getInstance();
+    bus.reset();
+
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    timeProvider.currentDtnTime = 2000;
+
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    TEST_ASSERT_TRUE(agent.init({ 268500002, 1 }));
+
+    class CaptureLinkCl : public muon::clm::IConvergenceLayer {
+    private:
+        uint8_t _linkId;
+    public:
+        uint32_t txCount = 0;
+        ggg::hal::StorageHandle_t lastHandle = GGG_INVALID_HANDLE;
+        uint32_t lastDestNode = 0;
+        explicit CaptureLinkCl(uint8_t id) : _linkId(id) {}
+        uint8_t getLinkId() const override { return _linkId; }
+        void tick() override {}
+        bool transmitBundle(ggg::hal::StorageHandle_t handle, uint8_t, uint32_t destNodeId = 0) override {
+            txCount++;
+            lastHandle = handle;
+            lastDestNode = destNodeId;
+            return true;
+        }
+    };
+
+    CaptureLinkCl cl0(0); // LoRa
+    CaptureLinkCl cl1(1); // Alt link
+    muon::routing::StaticRoutingEngine router;
+    router.setLocalEndpoint({ 268500002, 1 });
+    router.addRoute(268484800, 0); // IPNSIG normally via Link 0 (Node B)
+    router.addRoute(268500004, 1); // SG1 explicitly mapped to Link 1
+
+    muon::clm::ConvergenceLayerManager clm(&router, &storage);
+    clm.registerAdapter(&cl0);
+    clm.registerAdapter(&cl1);
+    clm.setMetadataTable(&agent.getMetadataTable());
+    clm.init();
+    bus.subscribe(&clm);
+
+    // Dual-path send to ipn:268484800.6, explicitly next-hopped via SG1 (268500004)
+    TEST_ASSERT_TRUE(agent.sendLocalData(
+        { 268484800, 6 }, (const uint8_t*)"DUAL", 4, 1, 3600, 268500004));
+    while (bus.dispatchOne()) {}
+
+    TEST_ASSERT_EQUAL_UINT32(0, cl0.txCount);
+    TEST_ASSERT_EQUAL_UINT32(1, cl1.txCount);
+    TEST_ASSERT_EQUAL_UINT32(268500004, cl1.lastDestNode);
+}
+
+void test_bpa_toa_deferral_and_strict_preemption(void) {
+    ggg::system::SystemBus& bus = ggg::system::SystemBus::getInstance();
+    bus.reset();
+
+    ggg::hal::RamStorage storage;
+    MockTimeProvider timeProvider;
+    timeProvider.currentDtnTime = 3000;
+
+    BundleAgent agent(&storage, &timeProvider, nullptr);
+    RetryConfig cfg = { RetryBackoffPolicy::EXPONENTIAL, false, 2, 5, 60, 5, 10, false };
+    agent.setRetryConfig(cfg);
+    TEST_ASSERT_TRUE(agent.init({ 1, 1 }));
+
+    MockEventListener listener;
+    bus.subscribe(&listener);
+
+    // Bundle A: Large low-priority bundle (prio=0, ~90B payload -> >100B bundle)
+    uint8_t largePayload[90];
+    memset(largePayload, 'A', sizeof(largePayload));
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 2, 1 }, largePayload, sizeof(largePayload), 0, 3600));
+    while (bus.dispatchOne()) {}
+
+    BundleMetadata metaA;
+    TEST_ASSERT_TRUE(agent.getMetadataTable().getOldest(0, metaA));
+    ggg::hal::StorageHandle_t handleA = metaA.storageHandle;
+    TEST_ASSERT_TRUE(metaA.bundleSizeBytes > 90);
+
+    // Simulate ToA exhaustion on Link 0 for 20 seconds (must NOT consume retryCount)
+    ggg::system::SystemEvent failEv = {};
+    failEv.type = MUON_EVT_TX_FAILURE;
+    failEv.source = 0;
+    failEv.payload.u32[0] = handleA;
+    failEv.payload.u32[1] = packTxFailInfo(MUON_TX_FAIL_TOA_EXHAUSTED, 20);
+    bus.publish(failEv);
+    while (bus.dispatchOne()) {}
+
+    BundleMetadata* mA = agent.getMetadataTable().find(handleA);
+    TEST_ASSERT_NOT_NULL(mA);
+    TEST_ASSERT_EQUAL_UINT8(0, mA->localRetryCount); // ToA deferral never consumes retries
+    TEST_ASSERT_TRUE((mA->retryFlags & BUNDLE_FLAG_WAITING_TOA) != 0);
+    TEST_ASSERT_EQUAL_UINT32(3020, mA->nextRetryTime);
+
+    const LinkToaGate* gate = agent.getLinkToaGate(0);
+    TEST_ASSERT_NOT_NULL(gate);
+    TEST_ASSERT_TRUE(gate->active);
+    TEST_ASSERT_EQUAL_UINT8(0, gate->blockedPriority);
+    TEST_ASSERT_EQUAL_UINT32(3020, gate->gateUntilSec);
+
+    // Inject Bundle B: Small, higher-priority bundle (prio=1, 8B payload)
+    listener.reset();
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 2, 1 }, (const uint8_t*)"SMALLHI!", 8, 1, 3600));
+    while (bus.dispatchOne()) {}
+
+    // Inject Bundle C: Equally small (8B) but same priority (prio=0) -> NOT strictly higher priority
+    TEST_ASSERT_TRUE(agent.sendLocalData({ 2, 1 }, (const uint8_t*)"SMALLLO!", 8, 0, 3600));
+    while (bus.dispatchOne()) {}
+
+    ggg::hal::StorageHandle_t handleB = GGG_INVALID_HANDLE;
+    ggg::hal::StorageHandle_t handleC = GGG_INVALID_HANDLE;
+    for (size_t i = 0; i < agent.getMetadataTable().capacity(); ++i) {
+        const BundleMetadata* entry = agent.getMetadataTable().getEntryAt(i);
+        if (entry != nullptr) {
+            if (entry->storageHandle != handleA && entry->bpPriority == 1) handleB = entry->storageHandle;
+            if (entry->storageHandle != handleA && entry->bpPriority == 0) handleC = entry->storageHandle;
+        }
+    }
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, handleB);
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, handleC);
+
+    // At t=3005 (gate still active until 3020), mark B & C eligible in time to verify ToA gate preemption
+    BundleMetadata* mB = agent.getMetadataTable().find(handleB);
+    BundleMetadata* mC = agent.getMetadataTable().find(handleC);
+    mB->retryFlags |= BUNDLE_FLAG_RETRY_PENDING | BUNDLE_FLAG_WAITING_TOA;
+    mB->lastLinkId = 0;
+    mB->nextRetryTime = 3005;
+    mC->retryFlags |= BUNDLE_FLAG_RETRY_PENDING | BUNDLE_FLAG_WAITING_TOA;
+    mC->lastLinkId = 0;
+    mC->nextRetryTime = 3005;
+
+    timeProvider.currentDtnTime = 3005;
+    listener.reset();
+    agent.tick();
+    while (bus.dispatchOne()) {}
+    // Only Bundle B (strictly smaller AND strictly higher prio) should preempt!
+    TEST_ASSERT_EQUAL_UINT16(MUON_EVT_ROUTE_REQ, listener.lastEventType);
+    TEST_ASSERT_EQUAL_UINT32(handleB, listener.lastPayloadU32);
+
+    // Advance past t=3020 -> ToA gate clears and Bundle A & C become eligible
+    timeProvider.currentDtnTime = 3021;
+    agent.tick();
+    while (bus.dispatchOne()) {}
+    TEST_ASSERT_FALSE(agent.getLinkToaGate(0)->active);
+}
+
 // ============================================================================
 // Main Unity Test Runner
 // ============================================================================
@@ -746,6 +895,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_bpa_retry_limit_unlimited_until_ttl);
     RUN_TEST(test_bpa_event_driven_ip_link_gating_store_and_forward);
     RUN_TEST(test_metadata_purge_sntp_epoch_transition);
+    RUN_TEST(test_bpa_explicit_next_hop_dual_path_routing);
+    RUN_TEST(test_bpa_toa_deferral_and_strict_preemption);
 
     return UNITY_END();
 }

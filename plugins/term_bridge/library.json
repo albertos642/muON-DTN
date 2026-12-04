@@ -1,0 +1,7 @@
+{
+    "name": "muon_plugin_term_bridge",
+    "version": "1.0.0",
+    "description": "SG1 <-> Minitel TERM NDJSON UART Controller Bridge Plugin",
+    "frameworks": "*",
+    "platforms": "*"
+}

@@ -1,0 +1,43 @@
+name: Build, Containerize & Deploy muON-Native C++ Daemon
+
+on:
+  push:
+    branches: [dev, master, main]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout muON-DTN
+        uses: actions/checkout@v4
+        with:
+          path: muON-DTN
+
+      - name: Checkout GGG framework dependency (Gitea)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: FyreDraygg/ggg
+          ref: dev
+          path: ggg
+
+      - name: Ensure GGG framework dependency
+        run: |
+          if [ ! -f ggg/include/ggg/hal/IStorage.h ]; then
+            rm -rf ggg
+            git clone --depth 1 --branch dev https://github.com/albertos642/ggg.git ggg
+          fi
+
+      - name: Build Native Daemon Docker Image
+        run: |
+          docker build -f muON-DTN/Dockerfile.native -t localhost:5000/muon-native:latest .
+
+      - name: Push Image to Cluster Registry
+        run: |
+          docker push localhost:5000/muon-native:latest
+
+      - name: Trigger Kubernetes Rollout Restart
+        run: |
+          if command -v kubectl >/dev/null 2>&1; then
+            kubectl rollout restart deployment/muon-native-service -n dtn-services || true
+          fi

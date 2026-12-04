@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.16)
+project(muon_native_daemon LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_executable(muon-native-daemon
+    src/native_daemon_main.cpp
+    lib/bpa/src/BundleAgent.cpp
+    lib/bpa/src/BundleMetadataTable.cpp
+    lib/bpa/src/CBORSerializer.cpp
+    lib/bpa/src/StorageStream.cpp
+    lib/clm/src/ConvergenceLayerManager.cpp
+    lib/routing/src/StaticRoutingEngine.cpp
+    lib/net_socket/src/SocketCommon.cpp
+    lib/net_socket/src/TcpServer.cpp
+    lib/net_socket/src/TcpSocket.cpp
+    lib/net_socket/src/UdpSocket.cpp
+    lib/udpcl/src/UdpConvergenceLayer.cpp
+    lib/udpcl/src/Rfc7122Dialect.cpp
+    lib/udpcl/src/Draft04Dialect.cpp
+    lib/udpcl/src/UdpclAutoNegotiator.cpp
+    lib/tcpcl/src/TcpConvergenceLayer.cpp
+    lib/tcpcl/src/TcpclV4Dialect.cpp
+    lib/tcpcl/src/TcpclV3Dialect.cpp
+    lib/tcpcl/src/MtcpDialect.cpp
+    lib/tcpcl/src/TcpclAutoNegotiator.cpp
+    ../ggg/lib/system_bus/src/SystemBus.cpp
+    ../ggg/lib/hal_ram_storage/src/RamStorage.cpp
+)
+
+target_compile_definitions(muon-native-daemon PRIVATE
+    TARGET_NATIVE=1
+    GGG_TARGET_NATIVE=1
+)
+
+target_include_directories(muon-native-daemon PRIVATE
+    cmake/native_daemon
+    include
+    lib/bpa/include
+    lib/clm/include
+    lib/routing/include
+    lib/net_socket/include
+    lib/wifi_manager/include
+    lib/udpcl/include
+    lib/tcpcl/include
+    ../ggg/include
+    ../ggg/lib/system_bus/include
+    ../ggg/lib/hal_ram_storage/include
+)
+
+if(WIN32)
+    target_link_libraries(muon-native-daemon PRIVATE ws2_32)
+else()
+    target_link_libraries(muon-native-daemon PRIVATE pthread)
+endif()

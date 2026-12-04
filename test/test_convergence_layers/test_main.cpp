@@ -227,32 +227,32 @@ void test_crc16_ccitt_false_known_vectors(void) {
 // 3. LoRa Polymorphic Header Packing & Bitmasks
 // ----------------------------------------------------------------------------
 void test_lora_polymorphic_header_packing_and_bitmasks(void) {
-    TEST_ASSERT_EQUAL_UINT32(3, sizeof(LoRaCL_Header));
+    TEST_ASSERT_EQUAL_UINT32(5, sizeof(LoRaCL_Header));
 
     // Segment header
     uint8_t segCtrl = makeControlWord(LORA_TYPE_SEGMENT, LORA_SC_UNRELIABLE, 7);
     TEST_ASSERT_EQUAL_HEX8(LORA_TYPE_SEGMENT, getMessageType(segCtrl));
     TEST_ASSERT_EQUAL_HEX8(LORA_SC_UNRELIABLE, getServiceClass(segCtrl));
     TEST_ASSERT_EQUAL_UINT8(7, getSessionId(segCtrl));
-    TEST_ASSERT_EQUAL_UINT32(3, getHeaderLength(LORA_TYPE_SEGMENT));
+    TEST_ASSERT_EQUAL_UINT32(5, getHeaderLength(LORA_TYPE_SEGMENT));
 
     // ACK header
     uint8_t ackCtrl = makeControlWord(LORA_TYPE_ACK, LORA_SC_NOTIFIED, 15);
     TEST_ASSERT_EQUAL_HEX8(LORA_TYPE_ACK, getMessageType(ackCtrl));
     TEST_ASSERT_EQUAL_HEX8(LORA_SC_NOTIFIED, getServiceClass(ackCtrl));
     TEST_ASSERT_EQUAL_UINT8(15, getSessionId(ackCtrl));
-    TEST_ASSERT_EQUAL_UINT32(1, getHeaderLength(LORA_TYPE_ACK));
+    TEST_ASSERT_EQUAL_UINT32(3, getHeaderLength(LORA_TYPE_ACK));
 
     // Refuse header
     uint8_t refCtrl = makeControlWord(LORA_TYPE_REFUSE, 0, 31);
     TEST_ASSERT_EQUAL_HEX8(LORA_TYPE_REFUSE, getMessageType(refCtrl));
     TEST_ASSERT_EQUAL_UINT8(31, getSessionId(refCtrl));
-    TEST_ASSERT_EQUAL_UINT32(2, getHeaderLength(LORA_TYPE_REFUSE));
+    TEST_ASSERT_EQUAL_UINT32(4, getHeaderLength(LORA_TYPE_REFUSE));
 
     // Reject header
     uint8_t rejCtrl = makeControlWord(LORA_TYPE_MSG_REJECT, 0, 0);
     TEST_ASSERT_EQUAL_HEX8(LORA_TYPE_MSG_REJECT, getMessageType(rejCtrl));
-    TEST_ASSERT_EQUAL_UINT32(2, getHeaderLength(LORA_TYPE_MSG_REJECT));
+    TEST_ASSERT_EQUAL_UINT32(4, getHeaderLength(LORA_TYPE_MSG_REJECT));
 }
 
 // ----------------------------------------------------------------------------
@@ -425,6 +425,7 @@ void test_lora_unreliable_multi_segment_tx_and_rx(void) {
 
     loraTx.begin();
     loraRx.begin();
+    loraRx.setAckBackoffRange(0, 0);
 
     // Create a 500-byte bundle (requires 2 segments with MTU 255: 252 + 248 bytes)
     StorageHandle_t hTx = storageTx.beginWrite();
@@ -472,6 +473,7 @@ void test_lora_notified_service_with_ack(void) {
 
     loraTx.begin();
     loraRx.begin();
+    loraRx.setAckBackoffRange(0, 0);
 
     // 100-byte bundle
     StorageHandle_t hTx = storageTx.beginWrite();
@@ -508,14 +510,15 @@ void test_lora_reassembly_timeout_and_rollback(void) {
     // Inject Segment 0 of 2 (Total segments = 2, Segment index = 0)
     LoRaCL_Header hdr;
     hdr.control_session = makeControlWord(LORA_TYPE_SEGMENT, LORA_SC_NOTIFIED, 3);
+    encodeDestAddr(&hdr.dest_addr_hi, LORA_ADDR_BROADCAST);
     hdr.data.total_segments = 2;
     hdr.data.segment_index = 0;
 
     uint8_t packet[32];
-    memcpy(packet, &hdr, 3);
-    memset(packet + 3, 0xEE, 20);
+    memcpy(packet, &hdr, 5);
+    memset(packet + 5, 0xEE, 20);
 
-    modemRx.injectPacket(packet, 23);
+    modemRx.injectPacket(packet, 25);
 
     // Verify receiver is in RECEIVING state
     TEST_ASSERT_EQUAL(LoRaConvergenceLayer::RxState::RECEIVING, loraRx.getRxState());
@@ -527,11 +530,13 @@ void test_lora_reassembly_timeout_and_rollback(void) {
     // Verify receiver aborted reassembly and returned to IDLE
     TEST_ASSERT_EQUAL(LoRaConvergenceLayer::RxState::IDLE, loraRx.getRxState());
 
-    // Verify NACK (XFER_REFUSE) packet was sent back
+    // Verify NACK (XFER_REFUSE) packet was sent back (Byte0=ctrl, Bytes1..2=0xFFFF, Byte3=reason)
     TEST_ASSERT_EQUAL_UINT32(1, modemRx.getTxCount());
     const uint8_t* txPkt = modemRx.getLastTxPacket();
     TEST_ASSERT_EQUAL_HEX8(LORA_TYPE_REFUSE, getMessageType(txPkt[0]));
-    TEST_ASSERT_EQUAL_HEX8(LORA_REFUSE_NACK_NOTIFIED, txPkt[1]);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, txPkt[1]);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, txPkt[2]);
+    TEST_ASSERT_EQUAL_HEX8(LORA_REFUSE_NACK_NOTIFIED, txPkt[3]);
 }
 
 // ----------------------------------------------------------------------------
@@ -611,24 +616,26 @@ void test_lora_out_of_order_segment_reassembly(void) {
     LoRaConvergenceLayer loraRx(0, &modemRx, &storageRx, config, false);
     loraRx.begin();
 
-    // Bundle total = 2 segments. MTU is 255 -> maxPayload = 252 bytes.
+    // Bundle total = 2 segments. MTU is 255 -> maxPayload = 250 bytes (LoRaCLv2 5-byte header).
     // Segment 1 (index 1): 50 bytes of 0xBB
-    // Segment 0 (index 0): 252 bytes of 0xAA
-    uint8_t pkt1[3 + 50];
+    // Segment 0 (index 0): 250 bytes of 0xAA
+    uint8_t pkt1[5 + 50];
     LoRaCL_Header hdr1;
     hdr1.control_session = makeControlWord(LORA_TYPE_SEGMENT, LORA_SC_UNRELIABLE, 7);
+    encodeDestAddr(&hdr1.dest_addr_hi, LORA_ADDR_BROADCAST);
     hdr1.data.total_segments = 2;
     hdr1.data.segment_index = 1;
-    memcpy(pkt1, &hdr1, 3);
-    memset(pkt1 + 3, 0xBB, 50);
+    memcpy(pkt1, &hdr1, 5);
+    memset(pkt1 + 5, 0xBB, 50);
 
-    uint8_t pkt0[3 + 252];
+    uint8_t pkt0[5 + 250];
     LoRaCL_Header hdr0;
     hdr0.control_session = makeControlWord(LORA_TYPE_SEGMENT, LORA_SC_UNRELIABLE, 7);
+    encodeDestAddr(&hdr0.dest_addr_hi, LORA_ADDR_BROADCAST);
     hdr0.data.total_segments = 2;
     hdr0.data.segment_index = 0;
-    memcpy(pkt0, &hdr0, 3);
-    memset(pkt0 + 3, 0xAA, 252);
+    memcpy(pkt0, &hdr0, 5);
+    memset(pkt0 + 5, 0xAA, 250);
 
     // Inject Segment 1 FIRST!
     modemRx.injectPacket(pkt1, sizeof(pkt1));
@@ -640,19 +647,162 @@ void test_lora_out_of_order_segment_reassembly(void) {
     TEST_ASSERT_TRUE(g_seenRxReady);
     StorageHandle_t hRx = g_lastRxHandle;
     TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, hRx);
-    TEST_ASSERT_EQUAL_UINT32(252 + 50, storageRx.getSize(hRx));
+    TEST_ASSERT_EQUAL_UINT32(250 + 50, storageRx.getSize(hRx));
 
-    uint8_t rxBuffer[302];
+    uint8_t rxBuffer[300];
     storageRx.readData(hRx, 0, rxBuffer, sizeof(rxBuffer));
 
-    // First 252 bytes must be 0xAA (from segment 0)
-    for (size_t i = 0; i < 252; i++) {
+    // First 250 bytes must be 0xAA (from segment 0)
+    for (size_t i = 0; i < 250; i++) {
         TEST_ASSERT_EQUAL_HEX8(0xAA, rxBuffer[i]);
     }
     // Following 50 bytes must be 0xBB (from segment 1)
-    for (size_t i = 252; i < 302; i++) {
+    for (size_t i = 250; i < 300; i++) {
         TEST_ASSERT_EQUAL_HEX8(0xBB, rxBuffer[i]);
     }
+}
+
+// ----------------------------------------------------------------------------
+// 14. LoRaCLv2 Unicast DestAddr Filtering & Peer Resolution
+// ----------------------------------------------------------------------------
+void test_lora_v2_unicast_dest_addr_filtering_and_broadcast(void) {
+    RamStorage storageTx;
+    RamStorage storageRx1;
+    RamStorage storageRx2;
+    MockLoRaModem modemTx;
+    MockLoRaModem modemRx1; // Node SG1 (0x0004)
+    MockLoRaModem modemRx2; // Node B   (0x0003)
+
+    LoRaConfig config = {868.0, 9, 250.0, 5, 14, 0x12, 8};
+    LoRaConvergenceLayer loraTx(0, &modemTx, &storageTx, config, false);
+    LoRaConvergenceLayer loraRx1(0, &modemRx1, &storageRx1, config, false);
+    LoRaConvergenceLayer loraRx2(0, &modemRx2, &storageRx2, config, false);
+
+    loraTx.setLocalAddress(0x0002);
+    TEST_ASSERT_TRUE(loraTx.addPeerAddress(268500004, 0x0004));
+    TEST_ASSERT_EQUAL_HEX16(0x0004, loraTx.resolvePeerAddress(268500004));
+    TEST_ASSERT_EQUAL_HEX16(LORA_ADDR_BROADCAST, loraTx.resolvePeerAddress(99999));
+
+    loraRx1.setLocalAddress(0x0004);
+    loraRx2.setLocalAddress(0x0003);
+    loraTx.begin();
+    loraRx1.begin();
+    loraRx2.begin();
+
+    // Send bundle from Node A addressed specifically to 0x0004 via mock air copy
+    StorageHandle_t hTx = storageTx.beginWrite();
+    const char msg[] = "UNICAST_SG1";
+    storageTx.writeData(hTx, (const uint8_t*)msg, sizeof(msg) - 1);
+    storageTx.commitWrite(hTx);
+
+    g_seenRxReady = false;
+    g_lastRxHandle = GGG_INVALID_HANDLE;
+
+    TEST_ASSERT_TRUE(loraTx.transmitBundle(hTx, 0, 268500004));
+    TEST_ASSERT_EQUAL_UINT32(1, modemTx.getTxCount());
+    const uint8_t* airPkt = modemTx.getLastTxPacket();
+    size_t airLen = modemTx.getLastTxLen();
+    TEST_ASSERT_TRUE(airLen > 5);
+    TEST_ASSERT_EQUAL_HEX8(0x00, airPkt[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x04, airPkt[2]);
+
+    // Node B (0x0003) hears the packet -> MUST drop silently due to DestAddr mismatch
+    modemRx2.injectPacket(airPkt, airLen);
+    dispatchAllEvents();
+    TEST_ASSERT_FALSE(g_seenRxReady);
+    TEST_ASSERT_EQUAL(LoRaConvergenceLayer::RxState::IDLE, loraRx2.getRxState());
+
+    // Node SG1 (0x0004) hears the packet -> MUST accept!
+    modemRx1.injectPacket(airPkt, airLen);
+    dispatchAllEvents();
+    TEST_ASSERT_TRUE(g_seenRxReady);
+}
+
+// ----------------------------------------------------------------------------
+// 15. LoRa ToA Exhaustion Wait Calculation & Fail Info Packing
+// ----------------------------------------------------------------------------
+void test_lora_toa_wait_sec_and_fail_info_packing(void) {
+    LoRaDutyCycleTokenBucket bucket(10000);
+    TEST_ASSERT_TRUE(bucket.canTransmit(8000));
+    TEST_ASSERT_TRUE(bucket.consume(8000));
+    TEST_ASSERT_FALSE(bucket.canTransmit(5000));
+
+    uint32_t waitMs = bucket.computeMinWaitMs(5000);
+    uint16_t waitSec = bucket.computeMinWaitSec(5000);
+    TEST_ASSERT_EQUAL_UINT32(300000, waitMs); // need 3000ms at 1% duty cycle = 300,000 ms
+    TEST_ASSERT_EQUAL_UINT16(300, waitSec);
+
+    uint32_t packed = muon::events::packTxFailInfo(muon::events::MUON_TX_FAIL_TOA_EXHAUSTED, waitSec);
+    TEST_ASSERT_EQUAL_UINT8(muon::events::MUON_TX_FAIL_TOA_EXHAUSTED, muon::events::unpackTxFailReason(packed));
+    TEST_ASSERT_EQUAL_UINT16(300, muon::events::unpackTxFailWaitSec(packed));
+}
+
+// ----------------------------------------------------------------------------
+// 16. Symmetric UARTCL-COBS RESPONDER <-> REQUESTER Sync & TX Gate
+// ----------------------------------------------------------------------------
+void test_uart_cobs_requester_responder_sync_and_bundle_gate(void) {
+    class MockClock : public ITimeProvider {
+    public:
+        uint32_t sec = 849000123UL;
+        uint32_t getDtnTimestamp() const override { return sec; }
+    };
+    static uint32_t s_syncSeenEpoch = 0;
+    s_syncSeenEpoch = 0;
+
+    g_seenRxReady = false;
+    g_lastRxHandle = GGG_INVALID_HANDLE;
+
+    RamStorage storageAct;  // REQUESTER (Node ACT)
+    RamStorage storageSg2;  // RESPONDER (Node SG2)
+    MockStream actIn;
+    MockStream actOut;      // wired to sg2In
+    MockStream sg2Out;      // wired to actIn
+    MockClock sg2Clock;
+
+    UartCobsConvergenceLayer actUart(1, &actIn, &actOut, &storageAct, true);
+    actUart.setSyncRole(UartSyncRole::REQUESTER);
+    actUart.setRequireSyncForTx(true);
+    actUart.setTimeProvider(getMockTimeMs);
+    actUart.setTimeSyncCallback([](uint32_t epoch) { s_syncSeenEpoch = epoch; });
+
+    UartCobsConvergenceLayer sg2Uart(1, &actOut, &sg2Out, &storageSg2, true);
+    sg2Uart.setSyncRole(UartSyncRole::RESPONDER);
+    sg2Uart.setDtnTimeProvider(&sg2Clock);
+    sg2Uart.setTimeProvider(getMockTimeMs);
+
+    // Before sync handshake, REQUESTER TX gate MUST report unavailable
+    TEST_ASSERT_FALSE(actUart.isLinkAvailable());
+
+    // REQUESTER sends 3-byte sync request -> RESPONDER parses and emits 7-byte epoch response
+    actUart.sendSyncRequest();
+    sg2Uart.tick();
+
+    // Forward SG2's response bytes to ACT input stream
+    uint8_t byteBuf[128];
+    size_t respLen = sg2Out.getBytes(byteBuf, sizeof(byteBuf));
+    TEST_ASSERT_TRUE(respLen > 0);
+    actIn.write(byteBuf, respLen);
+    actUart.tick();
+
+    TEST_ASSERT_EQUAL_UINT32(849000123UL, s_syncSeenEpoch);
+    TEST_ASSERT_TRUE(actUart.isHostConnected());
+    TEST_ASSERT_TRUE(actUart.isLinkAvailable());
+
+    // Now ACT can send a bundle upstream to SG2 cleanly!
+    StorageHandle_t h = storageAct.beginWrite();
+    const char payload[] = "UART_SYNC_OK";
+    storageAct.writeData(h, (const uint8_t*)payload, sizeof(payload) - 1);
+    storageAct.commitWrite(h);
+
+    TEST_ASSERT_TRUE(actUart.transmitBundle(h, 0, 268500005));
+    sg2Uart.tick();
+    dispatchAllEvents();
+
+    TEST_ASSERT_TRUE(g_seenRxReady);
+    TEST_ASSERT_NOT_EQUAL(GGG_INVALID_HANDLE, g_lastRxHandle);
+    char rxBuf[32] = {0};
+    TEST_ASSERT_EQUAL_size_t(sizeof(payload) - 1, storageSg2.readData(g_lastRxHandle, 0, (uint8_t*)rxBuf, sizeof(rxBuf)));
+    TEST_ASSERT_EQUAL_STRING("UART_SYNC_OK", rxBuf);
 }
 
 int main(int argc, char **argv) {
@@ -673,6 +823,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_lora_reassembly_timeout_and_rollback);
     RUN_TEST(test_paper_experiment_two_nodes_exchange);
     RUN_TEST(test_lora_out_of_order_segment_reassembly);
+    RUN_TEST(test_lora_v2_unicast_dest_addr_filtering_and_broadcast);
+    RUN_TEST(test_lora_toa_wait_sec_and_fail_info_packing);
+    RUN_TEST(test_uart_cobs_requester_responder_sync_and_bundle_gate);
 
     return UNITY_END();
 }

@@ -16,6 +16,7 @@
 
 #include <muon/clm/IConvergenceLayer.h>
 #include <muon/bpa/MuonEvents.h>
+#include <muon/bpa/ITimeProvider.h>
 #include <ggg/system/SystemBus.h>
 #include <ggg/hal/IStorage.h>
 #include <ggg/hal/IStream.h>
@@ -30,6 +31,12 @@ namespace uartcobs {
 typedef void (*DtnTimeSyncCallback)(uint32_t dtnEpochSeconds);
 typedef uint32_t (*UartCobsTimeProviderFn)();
 
+enum class UartSyncRole : uint8_t {
+    DISABLED  = 0,
+    REQUESTER = 1,
+    RESPONDER = 2
+};
+
 class UartCobsConvergenceLayer : public clm::IConvergenceLayer {
 private:
     uint8_t _linkId;
@@ -38,7 +45,10 @@ private:
     ggg::hal::IStorage* _storage;
 
     DtnTimeSyncCallback _timeSyncCallback;
+    bpa::ITimeProvider* _dtnTimeProvider;
     bool _timeSyncEnabled;
+    UartSyncRole _syncRole;
+    bool _requireSyncForTx;
 
     UartCobsTimeProviderFn _timeProvider;
     uint32_t _internalTickMs;
@@ -95,6 +105,23 @@ public:
 
     void setTimeSyncEnabled(bool enabled) {
         _timeSyncEnabled = enabled;
+        _syncRole = enabled ? (_syncRole == UartSyncRole::RESPONDER ? UartSyncRole::RESPONDER : UartSyncRole::REQUESTER)
+                            : UartSyncRole::DISABLED;
+    }
+
+    void setSyncRole(UartSyncRole role) {
+        _syncRole = role;
+        _timeSyncEnabled = (role != UartSyncRole::DISABLED);
+    }
+
+    UartSyncRole getSyncRole() const { return _syncRole; }
+
+    void setDtnTimeProvider(bpa::ITimeProvider* tp) {
+        _dtnTimeProvider = tp;
+    }
+
+    void setRequireSyncForTx(bool requireSync) {
+        _requireSyncForTx = requireSync;
     }
 
     bool isTimeSyncEnabled() const {
@@ -105,9 +132,11 @@ public:
     uint32_t getLastSyncRxMs() const { return _lastSyncRxMs; }
 
     void sendSyncRequest();
+    void sendSyncResponse(uint32_t dtnEpochSeconds);
 
     // IConvergenceLayer interface
     uint8_t getLinkId() const override;
+    bool isLinkAvailable() const override { return !_requireSyncForTx || isHostConnected(); }
     bool transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode = 0) override;
     void tick() override;
 };

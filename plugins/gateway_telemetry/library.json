@@ -1,0 +1,7 @@
+{
+    "name": "muon_plugin_gateway_telemetry",
+    "version": "1.0.0",
+    "description": "Zero-Malloc Gateway Telemetry Collector and IP-Only Service 12 Reporter",
+    "frameworks": "*",
+    "platforms": "*"
+}

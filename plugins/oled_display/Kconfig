@@ -24,6 +24,9 @@ if MUON_PLUGIN_OLED_DISPLAY
 
     config MUON_OLED_CONTROLLER_SSD1315
         bool "Solomon Systech SSD1315"
+
+    config MUON_OLED_DRIVER_SSD1331_SPI
+        bool "Solomon Systech SSD1331 (96x64 RGB SPI)"
     endchoice
 
     choice
@@ -37,7 +40,36 @@ if MUON_PLUGIN_OLED_DISPLAY
 
     config MUON_OLED_RES_128X32
         bool "128 x 32 Pixels"
+
+    config MUON_OLED_RES_96X64
+        bool "96 x 64 Pixels (RGB SSD1331)"
     endchoice
+
+    if MUON_OLED_DRIVER_SSD1331_SPI
+        config MUON_OLED_SSD1331_PIN_MOSI
+            int "SSD1331 SPI MOSI GPIO"
+            default 11
+
+        config MUON_OLED_SSD1331_PIN_SCLK
+            int "SSD1331 SPI SCLK GPIO"
+            default 12
+
+        config MUON_OLED_SSD1331_PIN_CS
+            int "SSD1331 SPI CS GPIO"
+            default 10
+
+        config MUON_OLED_SSD1331_PIN_DC
+            int "SSD1331 Data/Command (DC) GPIO"
+            default 9
+
+        config MUON_OLED_SSD1331_PIN_RST
+            int "SSD1331 Reset (RST) GPIO"
+            default 14
+
+        config MUON_OLED_SSD1331_SPI_HZ
+            int "SSD1331 SPI Clock Speed (Hz)"
+            default 8000000
+    endif
 
     choice
         prompt "U8g2 Paging / Buffer Strategy"

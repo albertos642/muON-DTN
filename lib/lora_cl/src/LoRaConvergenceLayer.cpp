@@ -43,8 +43,17 @@ LoRaConvergenceLayer::LoRaConvergenceLayer(uint8_t linkId,
       _txCurrentSegment(0),
       _txQos(0),
       _txSessionId(0),
+      _txDestNode(0),
       _txAckStartTimeMs(0),
       _txSegmentStartTimeMs(0),
+      _lastRejectReason(0),
+      _lastRejectWaitSec(0),
+#if defined(CONFIG_MUON_LORA_LOCAL_ADDR)
+      _localLoRaAddr(static_cast<uint16_t>(CONFIG_MUON_LORA_LOCAL_ADDR)),
+#else
+      _localLoRaAddr(LORA_ADDR_BROADCAST),
+#endif
+      _peerAddrCount(0),
       _modProfilesCount(0),
       _isReconfigured(false),
       _rxState(RxState::IDLE),
@@ -76,6 +85,7 @@ LoRaConvergenceLayer::LoRaConvergenceLayer(uint8_t linkId,
     memset(_txBuffer, 0, sizeof(_txBuffer));
     memset(_rxBuffer, 0, sizeof(_rxBuffer));
     memset(_ctrlBuffer, 0, sizeof(_ctrlBuffer));
+    memset(_peerAddrs, 0, sizeof(_peerAddrs));
 }
 
 bool LoRaConvergenceLayer::begin() {
@@ -86,6 +96,19 @@ bool LoRaConvergenceLayer::begin() {
     if (ok) {
         _modem->startReceive();
     }
+
+#if defined(CONFIG_MUON_LORA_PEER_1_ENABLE)
+    addPeerAddress(CONFIG_MUON_LORA_PEER_1_NODE, static_cast<uint16_t>(CONFIG_MUON_LORA_PEER_1_ADDR));
+#endif
+#if defined(CONFIG_MUON_LORA_PEER_2_ENABLE)
+    addPeerAddress(CONFIG_MUON_LORA_PEER_2_NODE, static_cast<uint16_t>(CONFIG_MUON_LORA_PEER_2_ADDR));
+#endif
+#if defined(CONFIG_MUON_LORA_PEER_3_ENABLE)
+    addPeerAddress(CONFIG_MUON_LORA_PEER_3_NODE, static_cast<uint16_t>(CONFIG_MUON_LORA_PEER_3_ADDR));
+#endif
+#if defined(CONFIG_MUON_LORA_PEER_4_ENABLE)
+    addPeerAddress(CONFIG_MUON_LORA_PEER_4_NODE, static_cast<uint16_t>(CONFIG_MUON_LORA_PEER_4_ADDR));
+#endif
 
 #if defined(CONFIG_MUON_LORA_MOD_ENTRY_1_ENABLE)
     addModulationProfile(
@@ -150,6 +173,38 @@ const NodeModulationProfile* LoRaConvergenceLayer::findModulationProfile(uint32_
     return nullptr;
 }
 
+bool LoRaConvergenceLayer::addPeerAddress(uint32_t nodeNbr, uint16_t loraAddr) {
+    if (nodeNbr == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < _peerAddrCount; ++i) {
+        if (_peerAddrs[i].active && _peerAddrs[i].nodeNbr == nodeNbr) {
+            _peerAddrs[i].loraAddr = loraAddr;
+            return true;
+        }
+    }
+    if (_peerAddrCount >= MAX_PEER_ADDRS) {
+        return false;
+    }
+    _peerAddrs[_peerAddrCount].nodeNbr = nodeNbr;
+    _peerAddrs[_peerAddrCount].loraAddr = loraAddr;
+    _peerAddrs[_peerAddrCount].active = true;
+    _peerAddrCount++;
+    return true;
+}
+
+uint16_t LoRaConvergenceLayer::resolvePeerAddress(uint32_t destNode) const {
+    if (destNode == 0) {
+        return LORA_ADDR_BROADCAST;
+    }
+    for (size_t i = 0; i < _peerAddrCount; ++i) {
+        if (_peerAddrs[i].active && _peerAddrs[i].nodeNbr == destNode) {
+            return _peerAddrs[i].loraAddr;
+        }
+    }
+    return LORA_ADDR_BROADCAST;
+}
+
 uint8_t LoRaConvergenceLayer::getLinkId() const {
     return _linkId;
 }
@@ -162,6 +217,9 @@ uint32_t LoRaConvergenceLayer::getNowMs() {
 }
 
 bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle, uint8_t qos, uint32_t destNode) {
+    _lastRejectReason = 0;
+    _lastRejectWaitSec = 0;
+
     MUON_LOG_STR("[LoRaCL] transmitBundle: Handle=");
     MUON_LOG_U32(bundleHandle);
     MUON_LOG_STR(", QoS=");
@@ -182,11 +240,11 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
     }
 
     size_t mtu = _modem->getMTU();
-    if (mtu <= 3) {
-        MUON_LOG_LN("[LoRaCL] ERROR: Modem MTU too small (<= 3)!");
+    if (mtu <= 5) {
+        MUON_LOG_LN("[LoRaCL] ERROR: Modem MTU too small (<= 5)!");
         return false;
     }
-    size_t maxPayload = mtu - 3;
+    size_t maxPayload = mtu - 5;
 
     size_t totalSegs = (totalBytes + maxPayload - 1) / maxPayload;
     if (totalSegs > 256 || totalSegs == 0) {
@@ -197,15 +255,24 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
     }
 
     if (_dutyCycleEnabled) {
-        uint32_t segToA = _modem->getTimeOnAirMs(mtu);
-        uint32_t totalToA = (uint32_t)(totalSegs * segToA);
+        size_t fullSegs = (totalSegs > 1) ? (totalSegs - 1) : 0;
+        size_t lastChunk = totalBytes - (fullSegs * maxPayload);
+        uint32_t totalToA = static_cast<uint32_t>(fullSegs) * _modem->getTimeOnAirMs(mtu) +
+                            _modem->getTimeOnAirMs(5 + lastChunk);
+        if (totalToA == 0) {
+            totalToA = 1;
+        }
         MUON_LOG_STR("[LoRaCL] Duty Cycle check: Available=");
         MUON_LOG_U32(_tokenBucket.getAvailableBudgetMs());
         MUON_LOG_STR(" ms, Needed=");
         MUON_LOG_U32(totalToA);
         MUON_LOG_LN(" ms");
         if (!_tokenBucket.canTransmit(totalToA)) {
-            MUON_LOG_LN("[LoRaCL] ERROR: Duty Cycle budget exhausted! Transmission rejected.");
+            _lastRejectReason = static_cast<uint8_t>(muon::events::MUON_TX_FAIL_TOA_EXHAUSTED);
+            _lastRejectWaitSec = _tokenBucket.computeMinWaitSec(totalToA);
+            MUON_LOG_STR("[LoRaCL] ERROR: Duty Cycle budget exhausted! Min wait=");
+            MUON_LOG_U32(_lastRejectWaitSec);
+            MUON_LOG_LN("s. Transmission deferred.");
             return false;
         }
     }
@@ -243,6 +310,7 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
     _txCurrentSegment = 0;
     _txQos = qos;
     _txSessionId = (_sessionSeq++) & LORA_SESSION_MASK;
+    _txDestNode = destNode;
     _txState = TxState::SENDING_SEGMENT;
 
     MUON_LOG_STR("[LoRaCL] Packet segmented: ");
@@ -251,6 +319,8 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
     MUON_LOG_U32(_txTotalBytes);
     MUON_LOG_STR(" bytes. Session ID: ");
     MUON_LOG_U32(_txSessionId);
+    MUON_LOG_STR(", DestAddr: 0x");
+    MUON_LOG_U32(resolvePeerAddress(_txDestNode));
     MUON_LOG_LN("");
 
     sendNextSegment();
@@ -258,26 +328,29 @@ bool LoRaConvergenceLayer::transmitBundle(ggg::hal::StorageHandle_t bundleHandle
 }
 
 void LoRaConvergenceLayer::sendNextSegment() {
-    size_t maxPayload = _modem->getMTU() - 3;
+    size_t maxPayload = _modem->getMTU() - 5;
     size_t offset = _txCurrentSegment * maxPayload;
     size_t chunkLen = _txTotalBytes - offset;
     if (chunkLen > maxPayload) {
         chunkLen = maxPayload;
     }
 
+    uint16_t destAddr = resolvePeerAddress(_txDestNode);
     LoRaCL_Header hdr;
     hdr.control_session = makeControlWord(
         LORA_TYPE_SEGMENT,
         (_txQos == 1) ? LORA_SC_NOTIFIED : LORA_SC_UNRELIABLE,
         _txSessionId
     );
+    hdr.dest_addr_hi = static_cast<uint8_t>((destAddr >> 8) & 0xFF);
+    hdr.dest_addr_lo = static_cast<uint8_t>(destAddr & 0xFF);
     hdr.data.total_segments = (_txTotalSegments == 256) ? 0 : (uint8_t)_txTotalSegments;
     hdr.data.segment_index = (uint8_t)_txCurrentSegment;
 
-    memcpy(_txBuffer, &hdr, 3);
-    _storage->readData(_txBundleHandle, offset, _txBuffer + 3, chunkLen);
+    memcpy(_txBuffer, &hdr, 5);
+    _storage->readData(_txBundleHandle, offset, _txBuffer + 5, chunkLen);
 
-    size_t packetLen = 3 + chunkLen;
+    size_t packetLen = 5 + chunkLen;
     uint32_t toa = 0;
     if (_dutyCycleEnabled) {
         toa = _modem->getTimeOnAirMs(packetLen);
@@ -313,6 +386,22 @@ void LoRaConvergenceLayer::sendNextSegment() {
     }
 }
 
+void LoRaConvergenceLayer::sendControlFrameNow(uint8_t type, uint8_t sc, uint8_t sessionId, uint8_t reasonCode) {
+    _ctrlBuffer[0] = makeControlWord(type, sc, sessionId);
+    encodeDestAddr(&_ctrlBuffer[1], LORA_ADDR_BROADCAST);
+    size_t frameLen = 3;
+    if (type != LORA_TYPE_ACK) {
+        _ctrlBuffer[3] = reasonCode;
+        frameLen = 4;
+    }
+    _sendingControlFrame = true;
+    _controlFrameStartTimeMs = getNowMs();
+    if (_dutyCycleEnabled && _modem != nullptr) {
+        _tokenBucket.consume(_modem->getTimeOnAirMs(frameLen));
+    }
+    _modem->transmitAsync(_ctrlBuffer, frameLen);
+}
+
 void LoRaConvergenceLayer::sendAck(uint8_t sessionId) {
     if (_ackBackoffMaxMs > 0) {
         uint32_t delayMs = _ackBackoffMinMs;
@@ -331,40 +420,28 @@ void LoRaConvergenceLayer::sendAck(uint8_t sessionId) {
         return;
     }
 
-    _ctrlBuffer[0] = makeControlWord(LORA_TYPE_ACK, 0, sessionId);
-    _ctrlBuffer[1] = 0x00; // 2-byte frame for SX1276 explicit header + CRC robustness
-    _sendingControlFrame = true;
-    _controlFrameStartTimeMs = getNowMs();
-    MUON_LOG_STR("[LoRaCL] Sending BDL_XFER_ACK for Session ");
+    MUON_LOG_STR("[LoRaCL] Sending BDL_XFER_ACK (broadcast 0xFFFF) for Session ");
     MUON_LOG_U32(sessionId);
     MUON_LOG_LN("...");
-    _modem->transmitAsync(_ctrlBuffer, 2);
+    sendControlFrameNow(LORA_TYPE_ACK, 0, sessionId);
 }
 
 void LoRaConvergenceLayer::sendRefuse(uint8_t sessionId, uint8_t reasonCode, uint8_t sc) {
-    _ctrlBuffer[0] = makeControlWord(LORA_TYPE_REFUSE, sc, sessionId);
-    _ctrlBuffer[1] = reasonCode;
-    _sendingControlFrame = true;
-    _controlFrameStartTimeMs = getNowMs();
     MUON_LOG_STR("[LoRaCL] Sending XFER_REFUSE (Reason: 0x");
     MUON_LOG_U32(reasonCode);
     MUON_LOG_STR(") for Session ");
     MUON_LOG_U32(sessionId);
     MUON_LOG_LN("...");
-    _modem->transmitAsync(_ctrlBuffer, 2);
+    sendControlFrameNow(LORA_TYPE_REFUSE, sc, sessionId, reasonCode);
 }
 
 void LoRaConvergenceLayer::sendReject(uint8_t sessionId, uint8_t reasonCode) {
-    _ctrlBuffer[0] = makeControlWord(LORA_TYPE_MSG_REJECT, 0, sessionId);
-    _ctrlBuffer[1] = reasonCode;
-    _sendingControlFrame = true;
-    _controlFrameStartTimeMs = getNowMs();
     MUON_LOG_STR("[LoRaCL] Sending MSG_REJECT (Reason: 0x");
     MUON_LOG_U32(reasonCode);
     MUON_LOG_STR(") for Session ");
     MUON_LOG_U32(sessionId);
     MUON_LOG_LN("...");
-    _modem->transmitAsync(_ctrlBuffer, 2);
+    sendControlFrameNow(LORA_TYPE_MSG_REJECT, 0, sessionId, reasonCode);
 }
 
 void LoRaConvergenceLayer::onTxDone() {
@@ -444,7 +521,20 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
     }
 
     size_t rLen = _modem->receive(_rxBuffer, length > sizeof(_rxBuffer) ? sizeof(_rxBuffer) : length);
-    if (rLen < 1) {
+    if (rLen < 3) {
+        _modem->startReceive();
+        return;
+    }
+
+    uint16_t rxDestAddr = decodeDestAddr(&_rxBuffer[1]);
+    if (_localLoRaAddr != LORA_ADDR_BROADCAST &&
+        rxDestAddr != LORA_ADDR_BROADCAST &&
+        rxDestAddr != _localLoRaAddr) {
+        MUON_LOG_STR("[LoRaCL] RX frame filtered (Dest=0x");
+        MUON_LOG_U32(rxDestAddr);
+        MUON_LOG_STR(" != Local=0x");
+        MUON_LOG_U32(_localLoRaAddr);
+        MUON_LOG_LN("). Ignoring.");
         _modem->startReceive();
         return;
     }
@@ -464,7 +554,9 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
 
     MUON_LOG_STR("[LoRaCL] RX packet: len=");
     MUON_LOG_U32(rLen);
-    MUON_LOG_STR(" B, RSSI=");
+    MUON_LOG_STR(" B, Dest=0x");
+    MUON_LOG_U32(rxDestAddr);
+    MUON_LOG_STR(", RSSI=");
     MUON_LOG_I32(_lastRssi);
     MUON_LOG_STR(" dBm, SNR=");
     MUON_LOG_I32(_lastSnr);
@@ -501,7 +593,7 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
     }
 
     if (type == LORA_TYPE_REFUSE || type == LORA_TYPE_MSG_REJECT) {
-        uint8_t reason = (rLen >= 2) ? _rxBuffer[1] : 0xFF;
+        uint8_t reason = (rLen >= 4) ? _rxBuffer[3] : 0xFF;
         MUON_LOG_STR("[LoRaCL] Received REFUSE/REJECT (Reason: 0x");
         MUON_LOG_U32(reason);
         MUON_LOG_STR(") for Session ");
@@ -526,16 +618,16 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
     }
 
     if (type == LORA_TYPE_SEGMENT) {
-        if (rLen < 3) {
+        if (rLen < 5) {
             _modem->startReceive();
             return;
         }
 
-        uint8_t totalSegsRaw = _rxBuffer[1];
-        uint8_t segIdx = _rxBuffer[2];
+        uint8_t totalSegsRaw = _rxBuffer[3];
+        uint8_t segIdx = _rxBuffer[4];
         uint16_t totalSegs = (totalSegsRaw == 0) ? 256 : totalSegsRaw;
-        const uint8_t* payload = _rxBuffer + 3;
-        size_t payloadLen = rLen - 3;
+        const uint8_t* payload = _rxBuffer + 5;
+        size_t payloadLen = rLen - 5;
 
         MUON_LOG_STR("[LoRaCL] Ingress segment ");
         MUON_LOG_U32(segIdx + 1);
@@ -579,7 +671,7 @@ void LoRaConvergenceLayer::onRxDone(size_t length) {
             uint32_t bit = 1UL << (segIdx % 32);
             if ((_rxSegmentBitmask[wordIdx] & bit) == 0) {
                 _rxSegmentBitmask[wordIdx] |= bit;
-                size_t maxPayload = _modem->getMTU() - 3;
+                size_t maxPayload = _modem->getMTU() - 5;
                 size_t segOffset = static_cast<size_t>(segIdx) * maxPayload;
                 _storage->writeDataAt(_rxBundleHandle, segOffset, payload, payloadLen);
                 _rxSegmentsReceivedCount++;
@@ -637,14 +729,10 @@ void LoRaConvergenceLayer::tick() {
 #endif
             {
                 _pendingAck = false;
-                _ctrlBuffer[0] = makeControlWord(LORA_TYPE_ACK, 0, _pendingAckSession);
-                _ctrlBuffer[1] = 0x00;
-                _sendingControlFrame = true;
-                _controlFrameStartTimeMs = now;
-                MUON_LOG_STR("[LoRaCL] Sending delayed BDL_XFER_ACK for Session ");
+                MUON_LOG_STR("[LoRaCL] Sending delayed BDL_XFER_ACK (broadcast 0xFFFF) for Session ");
                 MUON_LOG_U32(_pendingAckSession);
                 MUON_LOG_LN("...");
-                _modem->transmitAsync(_ctrlBuffer, 2);
+                sendControlFrameNow(LORA_TYPE_ACK, 0, _pendingAckSession);
             }
         }
     }

@@ -1,0 +1,49 @@
+# @file Kconfig
+# @brief Configuration menu for muON Gateway Telemetry Collector & IP Reporter (Service 12).
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_PLUGIN_GATEWAY_TELEMETRY
+    bool "Gateway Telemetry Plugin (BPA/LoRa Stats & IP-Only Service 12 Reporter)"
+    default n
+    help
+      Collects deterministic BPA metadata queue, retry state, and LoRa 1% duty-cycle
+      Time-on-Air statistics. Can emit periodic Service 12 telemetry bundles strictly
+      over IP/UDPCL (never over LoRaCL) to a peer SuperGateway.
+
+if MUON_PLUGIN_GATEWAY_TELEMETRY
+
+    config MUON_GW_TELEMETRY_NODE_TAG
+        string "Telemetry Node Identifier Tag"
+        default "sg1"
+
+    config MUON_GW_TELEMETRY_PERIODIC_TX
+        bool "Periodically Transmit Service 12 Bundles to Peer Gateway (IP Only)"
+        default n
+
+    config MUON_GW_TELEMETRY_DEST_NODE
+        int "Peer Gateway Destination Node (IPN)"
+        default 268500004
+        depends on MUON_GW_TELEMETRY_PERIODIC_TX
+
+    config MUON_GW_TELEMETRY_DEST_SERVICE
+        int "Peer Gateway Telemetry Service ID (IPN)"
+        default 12
+        range 1 255
+        depends on MUON_GW_TELEMETRY_PERIODIC_TX
+
+    config MUON_GW_TELEMETRY_INTERVAL_MS
+        int "Telemetry Transmission Interval (ms)"
+        default 2000
+        range 500 60000
+        depends on MUON_GW_TELEMETRY_PERIODIC_TX
+
+    config MUON_GW_TELEMETRY_TTL_SEC
+        int "Telemetry Bundle Lifetime (seconds)"
+        default 30
+        range 5 300
+        depends on MUON_GW_TELEMETRY_PERIODIC_TX
+
+endif

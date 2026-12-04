@@ -22,6 +22,11 @@ idf_component_register(
         "../lib/uart_cobs_cl/src/CobsCodec.cpp"
         "../lib/uart_cobs_cl/src/Crc16Ccitt.cpp"
         "../plugins/dtn_portal_discovery/src/DtnPortalDiscoveryPlugin.cpp"
+        "../plugins/oled_display/src/OledDisplayPlugin.cpp"
+        "../plugins/sensor_bme280/src/Bme280Plugin.cpp"
+        "../plugins/actuator_hub/src/ActuatorHubPlugin.cpp"
+        "../plugins/gateway_telemetry/src/GatewayTelemetryPlugin.cpp"
+        "../plugins/term_bridge/src/TermBridgePlugin.cpp"
     INCLUDE_DIRS 
         "."
         "../include"
@@ -31,6 +36,11 @@ idf_component_register(
         "../lib/lora_cl/include"
         "../lib/uart_cobs_cl/include"
         "../plugins/dtn_portal_discovery/include"
+        "../plugins/oled_display/include"
+        "../plugins/sensor_bme280/include"
+        "../plugins/actuator_hub/include"
+        "../plugins/gateway_telemetry/include"
+        "../plugins/term_bridge/include"
     REQUIRES 
         ggg
         driver

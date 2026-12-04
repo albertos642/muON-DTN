@@ -51,6 +51,16 @@ public:
     virtual bool isLinkAvailable() const { return true; }
 
     /**
+     * @brief Returns optional reason code (MUON_TX_FAIL_*) if transmitBundle() returned false synchronously.
+     */
+    virtual uint8_t getLastTxRejectReason() const { return 0; }
+
+    /**
+     * @brief Returns optional minimum wait seconds hint if transmitBundle() returned false (e.g. ToA exhausted).
+     */
+    virtual uint16_t getLastTxRejectWaitSec() const { return 0; }
+
+    /**
      * @brief Periodic non-blocking tick called by RTOS task to drive state machines,
      * duty cycle budgets, ACK timers, and async fragmentation.
      */

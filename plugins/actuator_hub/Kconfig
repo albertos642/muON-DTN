@@ -1,0 +1,24 @@
+# @file Kconfig
+# @brief Configuration menu for muON Multi-Channel Actuator Hub Plugin (Service 2).
+#
+# @author Alberto Soncini <alberto.soncini3@studio.unibo.it>
+# @author Supervisor: Carlo Caini <carlo.caini@unibo.it>
+# @copyright Copyright (c) 2026 Alma Mater Studiorum, University of Bologna.
+
+menuconfig MUON_PLUGIN_ACTUATOR_HUB
+    bool "Actuator Hub Plugin (Service 2 -> GGG GPIO/RGB/Servo)"
+    default n
+    help
+      Receives BPv7 JSON actuator command bundles on Service 2 and dispatches
+      GGG SystemEvents (0x0200 GPIO LED, 0x0201 RGB WS2812B, 0x0202 Servo MG90S).
+
+if MUON_PLUGIN_ACTUATOR_HUB
+
+    config MUON_ACTUATOR_HUB_SERVICE_ID
+        int "BPA Application Service ID"
+        default 2
+        range 1 255
+        help
+          IPN destination service number inspected for actuator commands.
+
+endif

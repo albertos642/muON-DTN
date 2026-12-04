@@ -96,7 +96,25 @@ if MUON_PLUGIN_SENSOR_BME280
         config MUON_BME280_DEST2_SERVICE
             int "Secondary Destination Service"
             default 10
+
+        config MUON_BME280_DEST2_NEXT_HOP
+            int "Secondary Trigger Explicit Next-Hop Node (0 = normal routing)"
+            default 0
     endif
+
+    config MUON_BME280_DEFAULT_NEXT_HOP
+        int "Primary Trigger Explicit Next-Hop Node (0 = normal routing)"
+        default 0
+        help
+          Optional explicit next-hop node ID for Trigger 1 (e.g. Node B 268500003).
+
+    config MUON_BME280_CONTROL_SERVICE_ID
+        int "Remote Capture Control Service ID (BPv7)"
+        default 4
+        range 1 255
+        help
+          Incoming BPv7 bundles on this service trigger remote BME280 capture
+          with JSON path/destination selection.
 
 endif
 

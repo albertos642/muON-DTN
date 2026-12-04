@@ -29,6 +29,9 @@ namespace lora {
 
 #define LORA_SESSION_MASK     0x1F // Bits 4-0 (Session ID 0-31)
 
+// LoRaCLv2 Preliminary Physical Link Addressing (2-byte DestAddr)
+constexpr uint16_t LORA_ADDR_BROADCAST = 0xFFFFU;
+
 // Reason Codes for XFER_REFUSE
 #define LORA_REFUSE_INSUFFICIENT_SPACE      0x01
 #define LORA_REFUSE_DUTY_CYCLE_EXHAUSTED    0x02
@@ -39,23 +42,34 @@ namespace lora {
 #define LORA_REJECT_MISSING_SEGMENT         0x10
 #define LORA_REJECT_UNKNOWN_TRANSFER        0x11
 
-// Packed Polymorphic Header (Memory-Safe)
+// Packed Polymorphic LoRaCLv2 Header (Memory-Safe: 3/4/5 bytes wire overhead)
 struct __attribute__((packed)) LoRaCL_Header {
     uint8_t control_session; // Byte 0 (Present in all messages)
+    uint8_t dest_addr_hi;    // Byte 1 (DestAddr MSB, Network Byte Order; 0xFFFF = broadcast)
+    uint8_t dest_addr_lo;    // Byte 2 (DestAddr LSB)
 
     union {
-        // XFER_SEGMENT format (Total 3 bytes header)
+        // XFER_SEGMENT format (Total 5 bytes header)
         struct {
-            uint8_t total_segments; // Byte 1 (Total count, 1..256 represented as 1..255 or 0 for 256)
-            uint8_t segment_index;  // Byte 2 (0-indexed segment sequence number)
+            uint8_t total_segments; // Byte 3 (Total count, 1..255 or 0 for 256)
+            uint8_t segment_index;  // Byte 4 (0-indexed segment sequence number)
         } data;
 
-        // Error signaling format (Total 2 bytes header, multiplexed on Byte 1)
-        uint8_t reason_code;        // Byte 1
+        // Error signaling format (Total 4 bytes header, multiplexed on Byte 3)
+        uint8_t reason_code;        // Byte 3
     };
 };
 
 // Helper utilities for header manipulation
+inline void encodeDestAddr(uint8_t* dst, uint16_t addr) {
+    dst[0] = static_cast<uint8_t>((addr >> 8) & 0xFF);
+    dst[1] = static_cast<uint8_t>(addr & 0xFF);
+}
+
+inline uint16_t decodeDestAddr(const uint8_t* src) {
+    return (static_cast<uint16_t>(src[0]) << 8) | static_cast<uint16_t>(src[1]);
+}
+
 inline uint8_t makeControlWord(uint8_t type, uint8_t sc, uint8_t sessionId) {
     return (type & LORA_TYPE_MASK) | (sc & LORA_SC_MASK) | (sessionId & LORA_SESSION_MASK);
 }
@@ -75,13 +89,13 @@ inline uint8_t getSessionId(uint8_t controlWord) {
 inline size_t getHeaderLength(uint8_t messageType) {
     switch (messageType) {
         case LORA_TYPE_ACK:
-            return 1;
+            return 3;
         case LORA_TYPE_REFUSE:
         case LORA_TYPE_MSG_REJECT:
-            return 2;
+            return 4;
         case LORA_TYPE_SEGMENT:
         default:
-            return 3;
+            return 5;
     }
 }
 

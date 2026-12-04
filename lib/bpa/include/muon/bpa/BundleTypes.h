@@ -98,6 +98,7 @@ struct BundleHeader {
 constexpr uint8_t BUNDLE_FLAG_RETRY_PENDING = 0x01;
 constexpr uint8_t BUNDLE_FLAG_WAITING_IP    = 0x02;
 constexpr uint8_t BUNDLE_FLAG_IN_FLIGHT     = 0x04;
+constexpr uint8_t BUNDLE_FLAG_WAITING_TOA   = 0x08;
 
 /**
  * @brief In-memory indexing metadata for bundle custody and lifecycle management.
@@ -122,6 +123,8 @@ struct BundleMetadata {
     uint32_t nextRetryTime;         ///< Target DTN timestamp (s) for next scheduled retry
     uint8_t  lastLinkId;            ///< Link ID that reported last failure (0xFF = unknown)
     uint8_t  retryFlags;            ///< Bitmask of BUNDLE_FLAG_*
+    uint16_t bundleSizeBytes;       ///< Serialized bundle size in bytes (used by ToA gating)
+    uint32_t explicitNextHopNode;   ///< 0 = normal destination routing, >0 = explicit RF/CL next-hop
 };
 
 } // namespace bpa
